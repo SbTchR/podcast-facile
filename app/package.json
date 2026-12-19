@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "classe": "node server/classroom.mjs",
+    "test:classe": "node --test server/*.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "check": "tsc -b"

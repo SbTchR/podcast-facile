@@ -6,9 +6,10 @@ import { loadLibraryAudio } from '../data/audioLibrary';
 import { createLibraryPreviewSession } from '../audio/libraryPreview';
 import { analyseJingleRecording, getGuidedJinglePlan } from '../audio/jinglePlan';
 import type { PreviewSession } from '../audio/libraryPreview';
-import { RADIO_JINGLE_PARTS, JINGLE_PART_LABELS as PART_LABELS, isJingleEcho, isJinglePartEnabled, jinglePartSpeaker } from '../audio/jingleParts';
+import { RADIO_JINGLE_PARTS, JINGLE_PART_LABELS as PART_LABELS, isJingleEcho, isJinglePartEnabled, jinglePartScript, jinglePartSpeaker, jingleSpeakerId } from '../audio/jingleParts';
 import { previewRadioJingleTakes, jingleVoiceEffectDefaults } from '../audio/radioJingleVoice';
-import { keepJingleTake, jingleTakes, selectJingleTake } from '../audio/recordingTakes';
+import { SpeakerChoice } from './Team';
+import { keepJingleTake, jingleTakes, selectJingleTake, removeJingleTake } from '../audio/recordingTakes';
 import { RecordingTakeList } from './RecordingTakeList';
 import { JingleTiming } from './JingleTiming';
 import { WizardSteps } from './WizardSteps';
@@ -42,8 +43,8 @@ function TakePlayer({ asset, start = 0, end = asset.duration, label }: { asset: 
   return <audio ref={audioRef} className="jingle-take-audio" controls preload="metadata" aria-label={label} src={url || undefined} onLoadedMetadata={(event) => { event.currentTarget.currentTime = start; }} onPlay={(event) => { const audio = event.currentTarget; if (audio.currentTime < start || audio.currentTime >= end) audio.currentTime = start; window.dispatchEvent(new CustomEvent('podcast-facile-stop-preview', { detail: previewId })); }} onTimeUpdate={(event) => { if (event.currentTarget.currentTime >= end) event.currentTarget.pause(); }} />;
 }
 
-export function JingleWizard({ block, assets, podcastTitle, onBlock, onRegisterAsset, onPreview, onSave, onClose, FilePicker, Preview, Recorder, initialPart, onBusyChange, speakerNames }: {
-  onBusyChange?: (busy: boolean) => void; speakerNames?: PodcastProject['speakerNames']; initialPart?: JingleVoicePart; block: PodcastBlock; assets: AudioAsset[]; podcastTitle: string; onBlock: Dispatch<SetStateAction<PodcastBlock>>;
+export function JingleWizard({ block, participants, assets, podcastTitle, onBlock, onRegisterAsset, onPreview, onSave, onClose, isNew, FilePicker, Preview, Recorder, initialPart, onBusyChange }: {
+  participants?: string[]; onBusyChange?: (busy: boolean) => void; initialPart?: JingleVoicePart; block: PodcastBlock; assets: AudioAsset[]; podcastTitle: string; onBlock: Dispatch<SetStateAction<PodcastBlock>>;
   onRegisterAsset: RegisterAsset; onPreview: (block: PodcastBlock) => Promise<PreviewSession>; onSave: (block: PodcastBlock) => void; onClose: () => void; isNew: boolean;
   FilePicker: WizardUI['FilePicker']; Preview: WizardUI['Preview']; Recorder: ComponentType<{ onReady: (blob: Blob, duration: number) => Promise<void> | void; onBusyChange?: (busy: boolean) => void; maxSeconds?: number; showHint?: boolean }>;
 }) {
@@ -78,8 +79,8 @@ export function JingleWizard({ block, assets, podcastTitle, onBlock, onRegisterA
   const stepParts = simple ? STEP_PARTS[step].filter(part => part === 'title' || part === 'intro') : STEP_PARTS[step];
   const activePart = stepParts[takeKind === 'echo' && stepParts.length > 1 ? 1 : 0];
   const echo = Boolean(activePart && isJingleEcho(activePart));
-  const script = (part: JingleVoicePart) => jingle.scripts?.[part] ?? '';
-  const speaker = (part: JingleVoicePart) => { const role = jinglePartSpeaker(jingle, part); return role === 'Voix 1' ? speakerNames?.['voice-1'] || role : role === 'Voix 2' ? speakerNames?.['voice-2'] || role : speakerNames?.['voice-1'] && speakerNames?.['voice-2'] ? `${speakerNames['voice-1']} + ${speakerNames['voice-2']}` : role; };
+  const script = (part: JingleVoicePart) => jinglePartScript(jingle, podcastTitle, part);
+  const speaker = (part: JingleVoicePart) => jinglePartSpeaker(jingle, part, participants);
   const update = (values: Partial<NonNullable<PodcastBlock['jingle']>>) => onBlock((current) => ({ ...current, jingle: { style: bed.style, musicLevel: 'low', ...current.jingle, production: 'guided-v9', ...values } }));
 
   useEffect(() => {
@@ -164,26 +165,40 @@ export function JingleWizard({ block, assets, podcastTitle, onBlock, onRegisterA
         <div className="jingle-style-grid">{JINGLE_STYLES.map((item) => <button key={item.style} disabled={busy} className={bed.style === item.style ? 'selected' : ''} aria-pressed={bed.style === item.style} onClick={() => { const next = getJingleBed(item.style, undefined, bed.variant); if (next.id === bed.id) return; stopPreviews(); setError(''); update({ style: next.style, musicAssetId: undefined, bedId: next.id }); }}><strong>{item.label}</strong><small>{item.description}</small></button>)}</div>
         <div className="jingle-duration-choice" role="group" aria-label="Durée du jingle"><strong>Durée du jingle</strong><div>{variants.map((item) => <button key={item.id} disabled={busy} className={bed.id === item.id ? 'selected' : ''} aria-pressed={bed.id === item.id} onClick={() => { if (item.id === bed.id) return; stopPreviews(); setError(''); update({ bedId: item.id, musicAssetId: undefined }); }}><strong>{item.duration} secondes</strong><small>{item.variant === 'standard' ? 'Titres et phrases très courts' : 'Conseillé pour parler sans se presser'}</small></button>)}</div></div>
         <div className="jingle-bed-card"><div><strong>🎵 {bed.title}</strong><span>{bed.effect}</span></div>{loadingBed ? <p role="status">Préparation de la musique…</p> : music ? <TakePlayer asset={music} label="Écouter la musique du style" /> : null}<small>{bed.author} · <a href={bed.sourcePage} target="_blank" rel="noreferrer">Source</a> · <a href={bed.licenseUrl} target="_blank" rel="noreferrer">{bed.licenseName}</a></small></div>
-        <p className="jingle-production-note">Les passages musicaux s’adaptent à la durée des prises et aux éléments inclus. À deux, partagez le micro. En solo, change ton intonation pour jouer la voix 2.</p>
+        <p className="jingle-production-note">Les passages musicaux s’adaptent à la durée des prises et aux éléments inclus. Choisis qui parle pour chaque prise. Vous pouvez aussi parler ensemble dans le même micro.</p>
         {plan.complete && !plan.fits && <p className="missing-audio">Tes prises sont conservées. {bed.variant === 'standard' ? 'Choisis 35 secondes pour leur laisser plus de place, ou raccourcis une phrase.' : 'Raccourcis une phrase pour tenir dans les 35 secondes.'}</p>}
       </>}
       {activePart && <>
         <h3 tabIndex={-1}>{echo ? `${PART_LABELS[activePart]} : les derniers mots` : activePart === 'title' ? 'Le premier titre' : activePart === 'title-alt' ? 'Le titre revient avec une autre intonation' : activePart === 'intro' ? 'Présente ton podcast en une phrase' : 'Annonce le sujet de cet épisode'}</h3>
         {stepParts.length > 1 && <div className="title-take-tabs" role="group" aria-label="Prises à enregistrer">{stepParts.map((part, index) => <button key={part} disabled={busy} aria-pressed={activePart === part} className={activePart === part ? 'selected' : ''} onClick={() => moveStep(step, index === 0 ? 'main' : 'echo')}><strong>{index === 0 ? 'La phrase' : 'La réponse'} · {speaker(part)}</strong><small>{index === 0 ? 'Texte complet' : '2–3 derniers mots'}{!included(part) ? ' · Désactivée' : takeValid(part) ? ' · ✓' : ''}</small></button>)}</div>}
-        <label className="check-row jingle-include-take"><input type="checkbox" checked={included(activePart)} disabled={busy} onChange={event => togglePart(activePart, event.target.checked)} />Inclure {PART_LABELS[activePart].toLocaleLowerCase('fr')} dans le jingle</label>
-        {!included(activePart) && <p className="jingle-production-note">Élément désactivé. Sa prise reste conservée pour le réactiver plus tard.</p>}
+        <div className="take-options">
+          <SpeakerChoice names={participants} disabled={busy} value={jingleSpeakerId(jingle, activePart, participants?.length)}
+            change={value => update({ speakers: { ...jingle.speakers, [activePart]: value } })} />
+          <label className="check-row jingle-include-take"><input type="checkbox" checked={included(activePart)} disabled={busy} onChange={event => togglePart(activePart, event.target.checked)} />Inclure cette prise</label>
+        </div>
+        {!included(activePart) && <p className="jingle-production-note">Prise exclue du montage. Coche « Inclure cette prise » pour la réactiver.</p>}
         <fieldset className="jingle-take-fields" disabled={!included(activePart)}>
-        {activePart === 'intro' && <div className="jingle-speaker-choice" role="group" aria-label="Qui dit la présentation ?"><span>Qui parle ?</span>{(['voice-1', 'duo'] as const).map(choice => <button key={choice} disabled={busy} className={(jingle.introVoices ?? 'voice-1') === choice ? 'selected' : ''} aria-pressed={(jingle.introVoices ?? 'voice-1') === choice} onClick={() => update({ introVoices: choice })}>{choice === 'duo' ? 'Voix 1 + voix 2' : 'Voix 1 seule'}</button>)}</div>}
-        {activePart === 'hook' && <div className="jingle-speaker-choice" role="group" aria-label="Qui dit l’accroche ?"><span>Qui parle ?</span>{(['voice-1', 'voice-2'] as const).map(choice => <button key={choice} disabled={busy} className={(jingle.hookVoice ?? 'voice-1') === choice ? 'selected' : ''} aria-pressed={(jingle.hookVoice ?? 'voice-1') === choice} onClick={() => update({ hookVoice: choice })}>{choice === 'voice-1' ? 'Voix 1' : 'Voix 2'}</button>)}</div>}
-        <div className="jingle-recording-role"><span className={`jingle-voice-badge ${echo || jinglePartSpeaker(jingle, activePart) === 'Voix 2' ? 'voice-two' : jinglePartSpeaker(jingle, activePart) === 'Voix 1 + voix 2' ? 'voice-both' : ''}`}>{speaker(activePart)}</span><small>{PART_LABELS[activePart]}</small></div>
-        <p>{echo ? 'Enregistre seulement les 2–3 derniers mots de la phrase.' : activePart === 'title' ? 'Voix 1 : annonce le titre avec énergie.' : activePart === 'title-alt' ? 'Voix 1 : redis le même titre avec une autre intonation.' : activePart === 'intro' ? 'Dites en quelques mots de quoi parle votre podcast.' : `${speaker(activePart)} : donne le numéro ou le sujet de l’épisode.`}</p>
-        <div className="jingle-duration-advice"><strong>Conseil : vise environ {seconds(plan.limits[activePart] || 1)}.</strong><span>Tu peux parler plus longtemps ; l’enregistrement ne s’arrête pas automatiquement.</span></div>
-        {plan.timing && !jingle.takes?.[activePart] && plan.timing.estimates[activePart] > plan.limits[activePart] + .2 && <p className="jingle-text-length-hint">Ton texte semble plus long que la durée conseillée. {bed.variant === 'standard' ? 'Choisis 35 secondes, ou raccourcis-le un peu.' : 'Lis-le à voix haute pour vérifier sa durée, puis raccourcis-le si besoin.'}</p>}
-        <label className="field jingle-script"><span>{echo ? 'Les 2–3 mots à répéter' : 'Texte à prononcer'} <small>modifiable</small></span><textarea disabled={busy} rows={3} placeholder={echo ? 'Ex. : les volcans !' : activePart === 'intro' ? 'Ex. : Le podcast qui explore les volcans.' : activePart === 'hook' ? 'Ex. : Aujourd’hui, pourquoi un volcan entre-t-il en éruption ?' : 'Ex. : Les volcans !'} value={script(activePart)} onChange={event => update({ scripts: { ...jingle.scripts, [activePart]: event.target.value } })} /></label>
+        <label className="field jingle-script">
+          <span>{echo ? 'Répète les 2–3 derniers mots' : activePart === 'title-alt' ? 'Redis le titre avec une autre intonation' : activePart === 'title' ? 'Dis le titre de la série de podcasts' : activePart === 'intro' ? 'Dis une petite phrase accrocheuse' : 'Dis le numéro de l’épisode et le sujet'} <small>Tu peux modifier le texte</small></span>
+          <textarea key={activePart} disabled={busy} rows={2} placeholder="Écris ici ce que tu vas dire…" value={script(activePart)} onChange={event => update({ scripts: { ...jingle.scripts, [activePart]: event.target.value } })} />
+        </label>
+        <div className="take-advice"><span>Prise {visibleSteps.flatMap(index => STEP_PARTS[index]).filter(part => !simple || part === 'title' || part === 'intro').indexOf(activePart) + 1} sur {simple ? 2 : 7}</span><span>Vise {seconds(plan.limits[activePart] || 1)} environ, l’enregistrement ne s’arrête pas automatiquement.</span></div>
+        {plan.timing && !jingle.takes?.[activePart] && plan.timing.estimates[activePart] > plan.limits[activePart] + .2 && <p className="jingle-text-length-hint">Ton texte semble long. Essaie de le lire à voix haute avant d’enregistrer.</p>}
         {included(activePart) ? <Recorder showHint={false} key={activePart} onBusyChange={setBusy} onReady={async blob => { try { await keepTake(activePart, blob, 'recording'); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Impossible de garder cette prise.'); throw reason; } }} /> : null}
+        </fieldset>
         <RecordingTakeList takes={jingleTakes(jingle, activePart)} assets={assets} selectedAssetId={jingle.takes?.[activePart]?.assetId} disabled={busy} onSelect={take => { stopPreviews(); onBlock(current => ({ ...current, jingle: selectJingleTake(current.jingle!, activePart, take) })); }} onPreview={(take, signal) => { const asset = assets.find(item => item.id === take.assetId); if (!asset) throw new Error('Cette prise est introuvable.'); return previewRadioJingleTakes([{ part: activePart, take, asset, at: 0 }], jingle.style, signal, jingle.effects); }} Preview={Preview} />
+        {jingle.takes?.[activePart] && (() => {
+          const take = jingle.takes[activePart]!; const asset = assets.find(item => item.id === take.assetId);
+          const keptDuration = take.sourceEnd - take.sourceStart;
+          return <div className="jingle-take-card"><div><strong>{asset ? '✓ Prise gardée · ' + seconds(keptDuration) : 'Prise introuvable'}</strong><button className="danger-text" disabled={busy} onClick={() => {
+            if (!window.confirm('Supprimer cette prise ? Le texte et les réglages seront conservés.')) return;
+            stopPreviews();
+            onBlock(current => ({ ...current, jingle: removeJingleTake(current.jingle!, activePart, take.assetId) }));
+          }}>Supprimer la prise</button></div><Preview previewId={`jingle-take-${activePart}-${JSON.stringify(jingle)}`} label={echo && included(stepParts[0]) && jingle.takes?.[stepParts[0]] ? 'Écouter la phrase et la réponse' : 'Écouter cette voix avec l’effet'} disabled={busy || !asset || !included(activePart)} onStart={signal => previewTake(activePart, signal)} /></div>;
+        })()}
+        <fieldset className="jingle-take-fields" disabled={!included(activePart)}>
         <details className="jingle-voice-settings" key={`effects-${activePart}`}>
-          <summary>Réglages de la voix <small>facultatif</small></summary>
+          <summary>Réglages de la voix <small>Réverbération, clarté et téléphone</small></summary>
           <fieldset disabled={busy}>
             {(['reverb', 'enhancement', 'phone'] as const).map(effect => {
               const values = jingle.effects?.[activePart] ?? jingleVoiceEffectDefaults(activePart);
@@ -194,11 +209,6 @@ export function JingleWizard({ block, assets, podcastTitle, onBlock, onRegisterA
           </fieldset>
         </details>
         <fieldset className="jingle-import" disabled={busy}><FilePicker label={`Importer la voix : ${PART_LABELS[activePart].toLocaleLowerCase('fr')}`} onFile={file => void importTake(activePart, file)} /></fieldset>
-        {jingle.takes?.[activePart] && (() => {
-          const take = jingle.takes[activePart]!; const asset = assets.find(item => item.id === take.assetId);
-          const keptDuration = take.sourceEnd - take.sourceStart;
-          return asset ? <div className="jingle-take-card"><div><strong>✓ Prise gardée · {seconds(keptDuration)}</strong><small>Enregistre à nouveau pour ajouter une prise.</small></div><Preview previewId={`jingle-take-${activePart}-${JSON.stringify(jingle)}`} label={echo && included(stepParts[0]) && jingle.takes?.[stepParts[0]] ? 'Écouter la phrase et la réponse' : 'Écouter cette voix avec l’effet'} disabled={busy || !included(activePart)} onStart={signal => previewTake(activePart, signal)} /></div> : null;
-        })()}
         </fieldset>
       </>}
       {step === 5 && <>
@@ -225,6 +235,6 @@ export function JingleWizard({ block, assets, podcastTitle, onBlock, onRegisterA
       {bedError && <div className="error-box" role="alert">{bedError} <button className="secondary-button compact" onClick={() => setRetry((value) => value + 1)}>Réessayer</button></div>}
       {error && <div className="error-box" role="alert">{error}</div>}
     </div>
-    <div className="modal-footer"><button className="ghost-button" disabled={busy} onClick={() => takeKind === 'echo' ? moveStep(step, 'main') : stepIndex > 0 ? moveStep(visibleSteps[stepIndex - 1], !simple && step > 1 && step < 5 ? 'echo' : 'main') : onClose()}>{step > 0 ? '← Retour' : 'Fermer'}</button><span className="footer-spacer" />{!plan.ready && Object.values(jingle.scripts ?? {}).some(text => text?.trim()) && <button className="secondary-button compact" disabled={busy || loadingBed} onClick={() => onSave(block)}>Fermer</button>}{step < 5 ? <button className="primary-button" disabled={!canContinue} onClick={() => activePart && stepParts.length > 1 && takeKind === 'main' && included(stepParts[1]) ? moveStep(step, 'echo') : moveStep(visibleSteps[stepIndex + 1])}>{activePart && stepParts.length > 1 && takeKind === 'main' && included(stepParts[1]) ? 'Passer à la réponse →' : 'Continuer →'}</button> : <button className="primary-button" disabled={busy || loadingBed || !music || !plan.ready || !block.title.trim()} onClick={() => onSave(block)}>✓ Terminé</button>}</div>
+    <div className="modal-footer"><button className="ghost-button" disabled={busy} onClick={() => takeKind === 'echo' ? moveStep(step, 'main') : stepIndex > 0 ? moveStep(visibleSteps[stepIndex - 1], !simple && step > 1 && step < 5 ? 'echo' : 'main') : onClose()}>{step > 0 ? '← Retour' : 'Fermer'}</button><span className="footer-spacer" />{!plan.ready && <button className="secondary-button compact" disabled={busy || loadingBed} onClick={() => onSave(block)}>Garder le brouillon</button>}{step < 5 ? <button className="primary-button" disabled={!canContinue} onClick={() => activePart && stepParts.length > 1 && takeKind === 'main' && included(stepParts[1]) ? moveStep(step, 'echo') : moveStep(visibleSteps[stepIndex + 1])}>{activePart && stepParts.length > 1 && takeKind === 'main' && included(stepParts[1]) ? 'Passer à la réponse →' : 'Continuer →'}</button> : <button className="primary-button" disabled={busy || loadingBed || !music || !plan.ready || !block.title.trim()} onClick={() => onSave(block)}>✓ Terminé</button>}</div>
   </div>;
 }

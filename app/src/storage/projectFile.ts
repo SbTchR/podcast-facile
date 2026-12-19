@@ -34,15 +34,19 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: match[1] || 'application/octet-stream' });
 }
 
-function validateProjectAudio(project: PodcastProject): void {
-  const assetIds = new Set(project.assets.map(asset => asset.id));
+export function referencedSounds(project: PodcastProject) {
   const references = project.blocks.flatMap(block => [
     block.assetId, ...(block.voiceTakes ?? []).map(take => take.assetId), block.background?.assetId, ...(block.voiceCues ?? []).map(cue => cue.assetId),
     block.jingle?.musicAssetId, block.jingle?.voiceAssetId, block.jingle?.openingAssetId, block.jingle?.closingAssetId,
     ...Object.values(block.jingle?.takeHistory ?? {}).flatMap(takes => (takes ?? []).map(take => take.assetId)),
     block.jingle?.ending?.assetId, ...Object.values(block.jingle?.takes ?? {}).map(take => take?.assetId),
   ]).concat(project.sections.flatMap(section => (section.audioLayers ?? []).map(layer => layer.assetId)));
-  if (references.some(id => id && !assetIds.has(id))) {
+  return new Set(references.filter((id): id is string => Boolean(id)));
+}
+
+export function validateProjectAudio(project: PodcastProject): void {
+  const assetIds = new Set(project.assets.map(asset => asset.id));
+  if ([...referencedSounds(project)].some(id => !assetIds.has(id))) {
     throw new Error('Un son du montage est introuvable. Réimporte-le avant de créer une sauvegarde complète.');
   }
   for (const asset of project.assets) {

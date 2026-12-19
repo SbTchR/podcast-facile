@@ -55,8 +55,6 @@ export interface BackgroundAudio {
   sourceOffsetSeconds?: number;
 }
 
-export type VoiceSpeaker = 'voice-1' | 'voice-2' | 'both';
-
 export interface PodcastBlock {
   id: string;
   sectionId: string;
@@ -76,8 +74,7 @@ export interface PodcastBlock {
   voiceCutStart?: boolean;
   voiceCutEnd?: boolean;
   script?: string;
-  /** The people speaking in this voice recording; omitted on older projects until assigned. */
-  speaker?: VoiceSpeaker;
+  speaker?: string;
   background?: BackgroundAudio;
   voiceCues?: VoiceSoundCue[];
   voiceTakes?: RecordingTake[];
@@ -106,6 +103,7 @@ export interface PodcastBlock {
     effects?: Partial<Record<JingleVoicePart, JingleVoiceEffects>>;
     /** Missing flags include the element; disabling retains its recording. */
     enabledParts?: Partial<Record<JingleVoicePart, boolean>>;
+    speakers?: Partial<Record<JingleVoicePart, string>>;
     introVoices?: 'voice-1' | 'duo';
     hookVoice?: 'voice-1' | 'voice-2';
     ending?: { assetId: string; presetId: string; volume: number };
@@ -134,7 +132,6 @@ export interface SectionAudioLayer {
   volume: number;
   /** Music level during explicit pauses; undefined keeps a constant level. */
   pauseVolume?: number;
-  /** Missing means the default is enabled; false records an explicit opt-out. */
   pauseVolumeEnabled?: boolean;
   fadeIn: FadeLevel;
   fadeOut: FadeLevel;
@@ -156,6 +153,7 @@ export interface PodcastProject {
   id: string;
   title: string;
   author: string;
+  participants?: string[];
   recordingMode?: 'solo' | 'group';
   speakerNames?: { 'voice-1': string; 'voice-2'?: string };
   targetDuration?: number;

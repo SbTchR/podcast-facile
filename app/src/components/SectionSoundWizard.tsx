@@ -1,3 +1,4 @@
+import { projectNames } from './Team';
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import type { AudioAsset, BlockType, PodcastBlock, PodcastProject, SectionAudioLayer } from '../types';
 import { loadLibraryAudio, type LibraryKind, type LibraryPreset, type SoundGroup } from '../data/audioLibrary';
@@ -19,8 +20,8 @@ export interface WizardUI {
   Recorder?: ComponentType<{ onReady: (blob: Blob, duration: number) => Promise<void> | void; onBusyChange?: (busy: boolean) => void }>;
   createBlock: (type: BlockType, sectionId: string) => PodcastBlock;
   BlockEditor: ComponentType<{
-    block: PodcastBlock; assets: AudioAsset[]; podcastTitle: string; isNew: boolean;
-    onClose: () => void; onSave: (block: PodcastBlock) => void; onDraft?: (block: PodcastBlock) => void; speakerNames?: PodcastProject['speakerNames']; onRegisterAsset: RegisterAsset;
+    block: PodcastBlock; participants?: string[]; assets: AudioAsset[]; podcastTitle: string; isNew: boolean;
+    onClose: () => void; onSave: (block: PodcastBlock) => void; onDraft?: (block: PodcastBlock) => void; onRegisterAsset: RegisterAsset;
     onPreview: (block: PodcastBlock) => Promise<PreviewSession>; onBusyChange?: (busy: boolean) => void;
   }>;
   Preview: ComponentType<{ previewId: string; onStart: (signal: AbortSignal) => Promise<PreviewSession>; disabled?: boolean; label?: string }>;
@@ -46,7 +47,7 @@ export function SectionSoundWizard({ project, sectionId, kind, initial, initialV
   const section = scoped.sections[0];
   const layers = section.audioLayers ?? [];
   const [selectedId, setSelectedId] = useState(initialVoiceId ? undefined : initial?.id ?? layers.find(layer => layer.kind === kind)?.id);
-  const [selectedVoiceId, setSelectedVoiceId] = useState(initialVoiceId ?? initialBlockId);
+  const [selectedVoiceId, setSelectedVoiceId] = useState(initialVoiceId ?? initialBlockId ?? (kind === 'voice' ? draft.blocks.find(b => b.type === 'voice')?.id : undefined));
   const [itemEditor, setItemEditor] = useState<{ block: PodcastBlock; isNew: boolean } | null>(() => {
     const existing = project.blocks.find(block => block.id === initialBlockId && block.sectionId === sectionId);
     return existing ? { block: existing, isNew: false } : newBlockType ? { block: ui.createBlock(newBlockType, sectionId), isNew: true } : null;
@@ -68,6 +69,7 @@ export function SectionSoundWizard({ project, sectionId, kind, initial, initialV
   const selected = layers.find(layer => layer.id === selectedId);
   const selectedBlock = scoped.blocks.find(block => block.id === selectedVoiceId && !layers.some(layer => layer.pauseBlockId === block.id));
   const selectedVoice = selectedBlock?.type === 'voice' ? selectedBlock : undefined;
+  const voiceAsset = selectedVoice && assets.find(item => item.id === selectedVoice.assetId);
   const position = resolved.find(item => item.layer.id === selectedId);
   const asset = assets.find(item => item.id === selected?.assetId);
   const invalid = layers.filter(layer => !resolved.some(item => item.layer.id === layer.id));
@@ -219,15 +221,23 @@ export function SectionSoundWizard({ project, sectionId, kind, initial, initialV
           {selectedVoice && <><button className="secondary-button compact" aria-pressed={rangeMode} disabled={loading || Boolean(itemEditor)} onClick={() => { player.stop(); setRangeMode(value => !value); setSelection(undefined); }}>Sélectionner</button><button className="secondary-button compact" disabled={!canSplit || loading || Boolean(itemEditor)} onClick={cutVoice} title={canSplit ? 'Créer deux morceaux à la position du repère' : 'Place le repère à l’intérieur de la voix sélectionnée'}>✂ Scinder au repère</button></>}
           <button className="ghost-button compact" disabled={!history.length || loading || Boolean(itemEditor)} onClick={undo} aria-label="Annuler la dernière modification">↶ Annuler</button>
         </div>
+        {phase === 'voice' && blocks.some(block => block.type === 'voice' && !block.assetId) && <div className="voice-drafts">
+          {blocks.filter(block => block.type === 'voice' && !block.assetId).map(block => <button key={block.id} className="secondary-button compact" onClick={() => openItem(block)}>Reprendre le texte · {block.title}</button>)}
+        </div>}
         <SectionTimeline project={scoped} selectedId={selectedId} selectedVoiceId={selectedVoiceId} phase={phase === 'voice' ? undefined : phase} playhead={player.position} onSeek={at => { if (!loading) player.seek(at); }} onSelect={select} onSelectBlock={selectVoice} onMoveBlock={phase === 'voice' && !loading && !itemEditor ? moveItem : undefined} onEdit={edit} rangeMode={phase === 'voice' && rangeMode} selection={selection} onRange={setSelection} />
         {phase === 'voice' && selectedVoice && !itemEditor && (rangeMode ? <div className="voice-range-toolbar"><span>Glisse sur la voix pour sélectionner.</span>{selection && selection.to - selection.from >= .1 && <><output>{selection.from.toFixed(1).replace('.', ',')}–{selection.to.toFixed(1).replace('.', ',')} s</output><button className="secondary-button compact" onClick={deleteSelection}>✂ Supprimer le passage</button></>}</div> : <p className="voice-cut-help">Clique sur la règle pour placer une coupe, ou sélectionne un passage dans la voix.</p>)}
         {phase === 'voice' && !blocks.length && <p className="sound-editor-empty">Ajoute une première voix avec le bouton « Enregistrer une voix ».</p>}
         {phase === 'voice' && selectedBlock && !itemEditor && <div className="narrative-inspector">
           <div className="setting-title-row"><div><h4>{selectedBlock.title}</h4><small>{getBlockDuration(selectedBlock, assets).toFixed(1).replace('.', ',')} s</small></div><div className="narrative-element-actions">
-            <button className="secondary-button compact" disabled={loading} onClick={() => openItem(selectedBlock)}>✎ Modifier</button>
+            <button className="secondary-button compact" disabled={loading} onClick={() => openItem(selectedBlock)}>{selectedVoice ? 'Texte et transcription' : '✎ Modifier'}</button>
             <button className="secondary-button compact" disabled={loading} onClick={() => duplicateItem(selectedBlock)}>⧉ Dupliquer</button>
             <button className="danger-text" disabled={loading} onClick={() => deleteItem(selectedBlock)}>Supprimer cet élément</button>
           </div></div>
+          {selectedVoice && voiceAsset && <details key={selectedVoice.id} className="sound-excerpt voice-trim">
+            <summary>✂ Raccourcir cet enregistrement</summary>
+            <AudioExcerpt asset={voiceAsset} start={selectedVoice.trimStart} end={selectedVoice.trimEnd || voiceAsset.duration}
+              onChange={(trimStart, trimEnd) => updateVoice({ trimStart, trimEnd, duration: trimEnd - trimStart })} />
+          </details>}
           {selectedVoice && <VoiceSettings block={selectedVoice} onChange={updateVoice} />}
         </div>}
         {phase !== 'voice' && selected && asset && <div className="sound-inspector">
@@ -258,7 +268,7 @@ export function SectionSoundWizard({ project, sectionId, kind, initial, initialV
       </div>
       <div className="modal-footer"><button className="ghost-button" disabled={loading} onClick={onClose}>Fermer</button><span className="footer-spacer" />{phase === 'music' && !selectedVoice && <button className="ghost-button" disabled={loading} onClick={() => movePhase('sfx')}>Ambiances et bruitages →</button>}<button className="primary-button" disabled={loading || Boolean(itemEditor) || invalid.length > 0} onClick={() => { player.stop(); onSave(scoped); }}>✓ Terminé</button></div>
     </Modal>
-    {itemEditor && <BlockEditor key={itemEditor.block.id} block={itemEditor.block} assets={assets} podcastTitle={project.title} isNew={itemEditor.isNew} onClose={() => { if (!loading) setItemEditor(null); }} onSave={keepItem} onDraft={keepItemDraft} speakerNames={project.speakerNames} onRegisterAsset={registerVoiceAsset} onBusyChange={setLoading} onPreview={block => playProject({ ...scoped, sections: scoped.sections.map(section => ({ ...section, audioLayers: [] })), blocks: [block] }, 0)} />}
+    {itemEditor && <BlockEditor key={itemEditor.block.id} block={itemEditor.block} assets={assets} podcastTitle={project.title} isNew={itemEditor.isNew} onClose={() => { if (!loading) setItemEditor(null); }} onSave={keepItem} onDraft={keepItemDraft} participants={projectNames(project)} onRegisterAsset={registerVoiceAsset} onBusyChange={setLoading} onPreview={block => playProject({ ...scoped, sections: scoped.sections.map(section => ({ ...section, audioLayers: [] })), blocks: [block] }, 0)} />}
     {libraryOpen && phase !== 'voice' && <Library kind={phase} initialSoundGroup={libraryGroup} onClose={() => setLibraryOpen(false)} onChoose={chooseLibrary} />}
   </>;
 }

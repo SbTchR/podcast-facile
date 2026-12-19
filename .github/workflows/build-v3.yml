@@ -52,6 +52,8 @@ jobs:
 
       - name: Compiler l’application
         working-directory: app
+        env:
+          VITE_CLASSROOM_API: ${{ vars.VITE_CLASSROOM_API }}
         run: npm run build
 
       - name: Vérifier le résultat compilé

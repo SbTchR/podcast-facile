@@ -30,3 +30,14 @@ export function keepJingleTake(jingle: NonNullable<PodcastBlock['jingle']>, part
   const saved = { ...take, id: take.assetId };
   return { ...selectJingleTake(jingle, part, saved), takeHistory: { ...jingle.takeHistory, [part]: [...jingleTakes(jingle, part), saved] } };
 }
+
+export function removeJingleTake(jingle: NonNullable<PodcastBlock['jingle']>, part: JingleVoicePart, assetId: string): NonNullable<PodcastBlock['jingle']> {
+  const history = jingleTakes(jingle, part).filter(take => take.assetId !== assetId);
+  const takes = { ...jingle.takes };
+  if (takes[part]?.assetId === assetId) {
+    const replacement = history.at(-1);
+    if (replacement) takes[part] = replacement;
+    else delete takes[part];
+  }
+  return { ...jingle, takes, takeHistory: { ...jingle.takeHistory, [part]: history } };
+}

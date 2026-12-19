@@ -6,7 +6,7 @@ const levels: [VolumeLevel, string][] = [['low', 'Plus faible'], ['normal', 'Nor
 
 export function VoiceSettings({ block, onChange }: { block: PodcastBlock; onChange: (values: Partial<PodcastBlock>) => void }) {
   return <div className="sound-inspector voice-inspector">
-    <h4>{block.title}</h4>
+    <h4>Réglages de la voix</h4>
     <div className="voice-setting-row"><span>Clarté</span><div className="option-grid compact-options">{enhancements.map(([value, label]) => <button key={value} aria-pressed={(block.voiceEnhancement ?? 'magic-boost') === value} className={(block.voiceEnhancement ?? 'magic-boost') === value ? 'selected' : ''} onClick={() => onChange({ voiceEnhancement: value })}>{label}</button>)}</div></div>
     <div className="voice-setting-row"><span>Volume</span><div className="option-grid compact-options">{levels.map(([value, label]) => <button key={value} aria-pressed={block.volume === value} className={block.volume === value ? 'selected' : ''} onClick={() => onChange({ volume: value })}>{label}</button>)}</div></div>
     <details className="optional-settings"><summary>Transformer la voix <small>facultatif</small></summary><div className="option-grid compact-options">{effects.map(([value, label]) => <button key={value} aria-pressed={block.voiceEffect === value} className={block.voiceEffect === value ? 'selected' : ''} onClick={() => onChange({ voiceEffect: value })}>{label}</button>)}</div></details>

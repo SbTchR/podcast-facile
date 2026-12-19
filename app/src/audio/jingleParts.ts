@@ -17,23 +17,34 @@ export function lastJingleWords(text: string): string {
 
 export function jinglePartScript(jingle: NonNullable<PodcastBlock['jingle']>, podcastTitle: string, part: JingleVoicePart): string {
   const title = jingle.scripts?.title ?? podcastTitle;
-  const intro = jingle.scripts?.intro ?? 'Le podcast qui vous fait découvrir le monde.';
+  const intro = jingle.scripts?.intro ?? 'Le podcast qui...';
   const secondTitle = jingle.scripts?.['title-alt'] ?? title;
   const defaults: Record<JingleVoicePart, string> = {
     title, 'title-echo': lastJingleWords(title), intro, 'intro-echo': lastJingleWords(intro),
-    'title-alt': secondTitle, 'title-alt-echo': lastJingleWords(secondTitle), hook: 'Épisode 1 : les aventures de Christophe Colomb.',
+    'title-alt': secondTitle, 'title-alt-echo': lastJingleWords(secondTitle), hook: 'Épisode … : …',
   };
   return jingle.scripts?.[part] ?? defaults[part];
 }
 
-export function jinglePartSpeaker(jingle: NonNullable<PodcastBlock['jingle']>, part: JingleVoicePart): string {
-  if (isJingleEcho(part)) return 'Voix 2';
-  if (part === 'intro' && jingle.introVoices === 'duo') return 'Voix 1 + voix 2';
-  if (part === 'hook' && jingle.hookVoice === 'voice-2') return 'Voix 2';
-  return 'Voix 1';
+export function jingleSpeakerId(jingle: NonNullable<PodcastBlock['jingle']>, part: JingleVoicePart, count = 2): string {
+  if (jingle.speakers?.[part] !== undefined) return jingle.speakers[part]!;
+  if (count === 1) return 'voice-1';
+  if (part === 'intro' && jingle.introVoices === 'duo') return 'duo';
+  if (part === 'hook' && jingle.hookVoice) return jingle.hookVoice;
+  if (count <= 2) return isJingleEcho(part) ? 'voice-2' : 'voice-1';
+  return 'voice-' + (RADIO_JINGLE_PARTS.indexOf(part) % count + 1);
+}
+
+export function jinglePartSpeaker(jingle: NonNullable<PodcastBlock['jingle']>, part: JingleVoicePart, names?: string[]): string {
+  const id = jingleSpeakerId(jingle, part, names?.length);
+  if (id === 'duo') return 'Voix 1 + voix 2';
+  if (id === 'together') return 'Tout le groupe';
+  if (!id) return 'Au choix';
+  const number = Number(id.split('-')[1]);
+  return names?.[number - 1]?.trim() || 'Voix ' + number;
 }
 
 export function jinglePartSpeakerClass(jingle: NonNullable<PodcastBlock['jingle']>, part: JingleVoicePart): string {
-  const speaker = jinglePartSpeaker(jingle, part);
-  return speaker === 'Voix 1 + voix 2' ? 'speaker-both' : speaker === 'Voix 2' ? 'speaker-voice-2' : 'speaker-voice-1';
+  const id = jingleSpeakerId(jingle, part);
+  return id === 'duo' || id === 'together' ? 'speaker-both' : 'speaker-' + id;
 }

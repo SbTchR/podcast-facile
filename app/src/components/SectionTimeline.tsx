@@ -1,3 +1,4 @@
+import { voiceNames } from './Team';
 import { memo, useEffect, useRef, useState } from 'react';
 import type { AudioAsset, PodcastBlock, PodcastProject, SectionAudioLayer } from '../types';
 import { formatTime, getTimeline } from '../audio/engine';
@@ -46,7 +47,6 @@ export function SectionTimeline({ project, selectedId, selectedVoiceId, phase, p
   const skipClick = useRef<string | null>(null);
   const [blockDrag, setBlockDrag] = useState<{ id: string; dx: number; boundary: number } | null>(null);
   const managedPauses = new Set(layers.map(layer => layer.pauseBlockId));
-  const hasVoiceSpeakers = timeline.some(entry => entry.block.type === 'voice' && entry.block.speaker);
   const reorderable = timeline.filter(entry => !managedPauses.has(entry.block.id));
   const beginBlock = (event: React.PointerEvent<HTMLElement>, block: PodcastBlock) => {
     if (rangeMode && onRange && block.type === 'voice' && event.button === 0) {
@@ -146,20 +146,23 @@ export function SectionTimeline({ project, selectedId, selectedVoiceId, phase, p
       event.preventDefault(); event.stopPropagation();
       const at = event.key === 'Home' ? 0 : event.key === 'End' ? duration - .1 : (playhead ?? 0) + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 1 : .1);
       onSeek(clampTime(roundTime(at), 0, Math.max(0, duration - .05)));
-    }} onClick={event => onOpenTrack ? onOpenTrack('music') : seek(event)}>{Array.from({ length: duration > 0 ? tickCount + 1 : 1 }, (_, index) => <span key={index} style={{ left: `${index / tickCount * 100}%` }}>{duration / tickCount < 1 && !compact ? `${(index / tickCount * duration).toFixed(1).replace('.', ',')} s` : formatTime(index / tickCount * duration)}</span>)}{head}</div></div>
-    <div className="track-row"><strong className={`track-label ${hasVoiceSpeakers ? 'track-voice-speakers' : ''}`}><span>Voix</span>{hasVoiceSpeakers && <span className="track-speaker-key" role="img" aria-label="Voix 1 en bleu, voix 2 en rouge"><i className="speaker-one">1</i><i className="speaker-two">2</i></span>}</strong><div className="track-rail" onClick={seek}>{timeline.filter(e => e.duration > 0).map(entry => {
+    }} onClick={event => onOpenTrack ? onOpenTrack('music') : seek(event)}>{Array.from({ length: duration > 0 ? tickCount + 1 : 1 }, (_, index) => <span key={index} style={{ left: `${index / tickCount * 100}%` }}>{duration > 0 && (duration < 8 || duration / tickCount < 1 && !compact) ? `${(index / tickCount * duration).toFixed(1).replace('.', ',')} s` : formatTime(index / tickCount * duration)}</span>)}{head}</div></div>
+    <div className="track-row"><strong className="track-label">Voix</strong><div className="track-rail" onClick={seek}>{timeline.filter(e => e.duration > 0).map(entry => {
       const asset = project.assets.find(item => item.id === entry.block.assetId);
       const voice = entry.block.type === 'voice';
+      const who = entry.block.speaker;
+      const speaker = who && voiceSpeakerLabel(who, project.speakerNames, project.participants);
+      const label = speaker ? speaker + ' · ' + entry.block.title : entry.block.title;
       const background = entry.block.background;
       const pre = voice && background?.startBefore ? Math.min(3, Math.max(1, background.startBeforeSeconds ?? 2)) : 0;
       const post = voice && background?.continueAfter ? Math.min(3, Math.max(1, background.continueAfterSeconds ?? 2)) : 0;
       const pick = onSelectBlock ?? (voice ? onSelectVoice : undefined);
       const draggable = Boolean(onMoveBlock && !managedPauses.has(entry.block.id));
       return <div key={entry.block.id} data-block-id={entry.block.id} role={pick ? 'button' : undefined} tabIndex={pick ? 0 : undefined}
-        aria-label={pick ? `Sélectionner ${voice && entry.block.speaker ? `${voiceSpeakerLabel(entry.block.speaker, project.speakerNames)} : ` : ''}${entry.block.title}` : undefined} aria-pressed={pick ? selectedVoiceId === entry.block.id : undefined}
+        aria-label={pick ? `Sélectionner ${voice && entry.block.speaker ? `${voiceSpeakerLabel(entry.block.speaker, project.speakerNames, project.participants)} : ` : ''}${entry.block.title}` : undefined} aria-pressed={pick ? selectedVoiceId === entry.block.id : undefined}
         className={`track-clip narrative ${voice ? `voice ${voiceSpeakerClass(entry.block.speaker)}` : entry.block.type === 'transition' ? 'transition' : 'pause'} ${selectedVoiceId === entry.block.id ? 'selected' : ''} ${rangeMode && voice ? 'range-selectable' : draggable ? 'reorderable' : ''} ${blockDrag?.id === entry.block.id ? 'dragging' : ''}`}
         style={{ ...position(entry.start + pre, entry.end - post), transform: blockDrag?.id === entry.block.id ? `translateX(${blockDrag.dx}px)` : undefined }}
-        title={entry.block.title + (draggable ? ' · Glisser pour déplacer' : '')}
+        title={label + (draggable ? ' · Glisser pour déplacer' : '')}
         onPointerDown={event => beginBlock(event, entry.block)} onPointerMove={moveBlock} onPointerUp={event => finishBlock(event)} onPointerCancel={event => finishBlock(event, true)}
         onClick={event => { if (skipClick.current === entry.block.id) { skipClick.current = null; event.stopPropagation(); return; } if (pick) { event.stopPropagation(); pick(entry.block); } }}
         onKeyDown={event => {
@@ -170,7 +173,7 @@ export function SectionTimeline({ project, selectedId, selectedVoiceId, phase, p
               event.preventDefault(); event.stopPropagation(); onMoveBlock?.(entry.block.id, reorderable[event.key === 'ArrowLeft' ? index - 1 : index + 2]?.block.id);
             }
           }
-        }}>{selection && selectedVoiceId === entry.block.id && selection.to > selection.from && <span className="voice-range-selection" style={{ left: `${(selection.from - entry.start - pre) / Math.max(.05, entry.end - entry.start - pre - post) * 100}%`, width: `${(selection.to - selection.from) / Math.max(.05, entry.end - entry.start - pre - post) * 100}%` }} />}<strong>{entry.block.type === 'silence' ? 'Pause/Musique seule' : entry.block.title}</strong>{voice && <Waveform asset={asset} from={entry.block.trimStart} to={entry.block.trimEnd || asset?.duration} />}</div>;
+        }}>{selection && selectedVoiceId === entry.block.id && selection.to > selection.from && <span className="voice-range-selection" style={{ left: `${(selection.from - entry.start - pre) / Math.max(.05, entry.end - entry.start - pre - post) * 100}%`, width: `${(selection.to - selection.from) / Math.max(.05, entry.end - entry.start - pre - post) * 100}%` }} />}<strong>{entry.block.type === 'silence' ? 'Pause/Musique seule' : label}</strong>{voice && <Waveform asset={asset} from={entry.block.trimStart} to={entry.block.trimEnd || asset?.duration} />}</div>;
     })}{!timeline.some(entry => entry.duration > 0) && (onOpenVoice ? <button className="track-add" onClick={event => { event.stopPropagation(); onOpenVoice(); }}>＋ Voix</button> : <span className="track-empty-label">Aucun enregistrement</span>)}{blockDrag && <i className="track-insertion-marker" style={{ left: `${blockDrag.boundary / Math.max(.05, duration) * 100}%` }} aria-hidden="true" />}{head}</div></div>
     {(['music', 'sfx'] as const).flatMap(kind => {
       const matching = layers.filter(layer => layer.kind === kind);

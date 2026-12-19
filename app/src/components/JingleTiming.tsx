@@ -1,14 +1,13 @@
-import type { JingleVoicePart } from '../types';
+import type { JingleVoicePart, PodcastBlock } from '../types';
 import type { GuidedJinglePlan } from '../audio/jinglePlan';
 import type { JingleMusicSlot } from '../audio/adaptiveJinglePlan';
 import { JINGLE_PART_LABELS, isJingleEcho, jinglePartSpeakerClass } from '../audio/jingleParts';
-import type { PodcastBlock } from '../types';
 
 const seconds = (value: number) => value.toFixed(1).replace('.', ',') + ' s';
 const MUSIC_LABELS: Record<JingleMusicSlot, string> = { opening: 'Musique d’intro', afterEcho: 'Après le titre 1', afterIntro: 'Après la présentation', afterTitle: 'Après le titre 2', ending: 'Musique finale' };
 const SHORT_LABELS: Record<JingleVoicePart, string> = { title: 'T1', 'title-echo': 'É1', intro: 'Intro', 'intro-echo': 'Éi', 'title-alt': 'T2', 'title-alt-echo': 'É2', hook: 'Accroche' };
 
-export function JingleTiming({ plan, onTake, compact = false, jingle }: { plan: GuidedJinglePlan; compact?: boolean; onTake: (part: JingleVoicePart) => void; jingle: NonNullable<PodcastBlock['jingle']> }) {
+export function JingleTiming({ plan, onTake, compact = false, jingle }: { plan: GuidedJinglePlan; jingle: NonNullable<PodcastBlock['jingle']>; compact?: boolean; onTake: (part: JingleVoicePart) => void }) {
   const slots: JingleMusicSlot[] = ['opening', 'afterEcho', 'afterIntro', 'afterTitle', 'ending'];
   const fallbackMusic: { slot: JingleMusicSlot; start: number; duration: number }[] = [];
   let cursor = 0;

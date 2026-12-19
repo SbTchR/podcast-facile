@@ -1,3 +1,4 @@
+import { PodcastTrack } from './components/PodcastTrack';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createLibraryPreviewSession, getLibraryPreviewDuration, type PreviewSession } from './audio/libraryPreview';
 import { TRANSITION_RECORDINGS } from './data/podcastTransitions';
@@ -12,9 +13,11 @@ import { removeNarrativeBlock } from './audio/voiceEditing';
 import { removeSectionLayer, syncLayerPauses } from './audio/sectionLayers';
 import { applySectionArrangement } from './audio/sectionTimeline';
 import { JingleWizard } from './components/JingleWizard';
+import { VoiceSettings } from './components/VoiceSettings';
 import { VoiceScript } from './components/VoiceScript';
+import { jingleSpeakerId, RADIO_JINGLE_PARTS } from './audio/jingleParts';
 import { RecordingTakeList } from './components/RecordingTakeList';
-import { keepVoiceTake, selectVoiceTake, voiceTakes } from './audio/recordingTakes';
+import { keepVoiceTake, selectVoiceTake, voiceTakes, removeJingleTake } from './audio/recordingTakes';
 import { getGuidedJinglePlan, isGuidedJingle } from './audio/jinglePlan';
 import { voiceSpeakerLabel, voiceSpeakerClass } from './audio/voiceSpeakers';
 import { JINGLE_CREDIT_BEDS, getJingleBed } from './data/jingleBeds';
@@ -33,6 +36,10 @@ import {
   type PlaybackController,
 } from './audio/engine';
 import { deleteProject, listProjects, loadProject, saveProject } from './storage/db';
+import { Classroom, type Panel } from './classroom/Classroom';
+import { Messages, useMessages } from './classroom/Messages';
+import { errorText, loadShared, readLink, saveShared, type Manager, type Shared } from './classroom/client';
+import { SpeakerChoice, TeamEditor, TeamFields, projectNames } from './components/Team';
 import { deserializeProject, serializeProject } from './storage/projectFile';
 import { saveFile, type ReadyDownload } from './storage/saveFile';
 import { DownloadDialog } from './components/DownloadDialog';
@@ -143,7 +150,7 @@ function cloneBlock(block: PodcastBlock): PodcastBlock {
   return {
     ...block,
     background: block.background ? { ...block.background } : undefined,
-    jingle: block.jingle ? { ...block.jingle, fullEnabledParts: block.jingle.fullEnabledParts ? { ...block.jingle.fullEnabledParts } : undefined, takeHistory: block.jingle.takeHistory ? Object.fromEntries(Object.entries(block.jingle.takeHistory).map(([part, takes]) => [part, takes?.map(take => ({ ...take }))])) : undefined, takes: block.jingle.takes ? Object.fromEntries(Object.entries(block.jingle.takes).map(([part, take]) => [part, take ? { ...take } : undefined])) : undefined, scripts: block.jingle.scripts ? { ...block.jingle.scripts } : undefined, enabledParts: block.jingle.enabledParts ? { ...block.jingle.enabledParts } : undefined, effects: block.jingle.effects ? Object.fromEntries(Object.entries(block.jingle.effects).map(([part, values]) => [part, values ? { ...values } : undefined])) : undefined } : undefined,
+    jingle: block.jingle ? { ...block.jingle, speakers: block.jingle.speakers ? { ...block.jingle.speakers } : undefined, fullEnabledParts: block.jingle.fullEnabledParts ? { ...block.jingle.fullEnabledParts } : undefined, takeHistory: block.jingle.takeHistory ? Object.fromEntries(Object.entries(block.jingle.takeHistory).map(([part, takes]) => [part, takes?.map(take => ({ ...take }))])) : undefined, takes: block.jingle.takes ? Object.fromEntries(Object.entries(block.jingle.takes).map(([part, take]) => [part, take ? { ...take } : undefined])) : undefined, scripts: block.jingle.scripts ? { ...block.jingle.scripts } : undefined, enabledParts: block.jingle.enabledParts ? { ...block.jingle.enabledParts } : undefined, effects: block.jingle.effects ? Object.fromEntries(Object.entries(block.jingle.effects).map(([part, values]) => [part, values ? { ...values } : undefined])) : undefined } : undefined,
     voiceTakes: block.voiceTakes?.map(take => ({ ...take })),
     voiceCues: block.voiceCues?.map((cue) => ({ ...cue })),
   };
@@ -296,7 +303,6 @@ function makeBlock(type: BlockType, sectionId: string): PodcastBlock {
     fadeIn: type === 'voice' ? 'short' : 'normal',
     fadeOut: type === 'voice' ? 'short' : 'normal',
     voiceEffect: 'none',
-    speaker: type === 'voice' ? 'voice-1' : undefined,
     voiceEnhancement: type === 'voice' ? 'magic-boost' : 'natural',
     voiceCues: type === 'voice' ? [] : undefined,
     transitionPreset: undefined,
@@ -343,7 +349,22 @@ function createProject(title: string, author: string, recordingMode: 'solo' | 'g
   };
 }
 
+const invitation = readLink(location.hash);
+// A management secret belongs to the current tab, never to a project file or the shared project list.
+if (invitation.token) history.replaceState(null, '', location.pathname + location.search);
+
 function App() {
+  const [room, setRoom] = useState(invitation.room);
+  const [manager, setManager] = useState<Manager | undefined>(() => invitation.token ? { ...invitation, name: '' } : undefined);
+  const [panel, setPanel] = useState<Panel | undefined>(invitation.token ? 'teacher' : invitation.room ? 'join' : undefined);
+  const [shared, setShared] = useState<Shared>();
+  const [saveError, setSaveError] = useState('');
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [messageStage, setMessageStage] = useState<string>();
+  const thread = useMessages(shared, messageStage !== undefined);
+  const [names, setNames] = useState(['','']);
+  const [staged, setStaged] = useState<AudioAsset[]>([]);
+
   const [screen, setScreen] = useState<Screen>('home');
   const [project, setProject] = useState<PodcastProject | null>(null);
   const latestProjectRef = useRef(project);
@@ -353,7 +374,6 @@ function App() {
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving'>('saved');
   const [toast, setToast] = useState<string>('');
   const [helpOpen, setHelpOpen] = useState(false);
-  const [projectDetailsOpen, setProjectDetailsOpen] = useState(false);
   const [sectionHelp, setSectionHelp] = useState<PodcastSection | null>(null);
   const [addSectionOpen, setAddSectionOpen] = useState(false);
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
@@ -385,9 +405,6 @@ function App() {
   const [editingJinglePart, setEditingJinglePart] = useState<JingleVoicePart>();
   const [setupTitle, setSetupTitle] = useState('');
   const [setupAuthor, setSetupAuthor] = useState('');
-  const [setupMode, setSetupMode] = useState<'solo' | 'group'>('solo');
-  const [setupSpeakerOne, setSetupSpeakerOne] = useState('');
-  const [setupSpeakerTwo, setSetupSpeakerTwo] = useState('');
   const undoRef = useRef<PodcastProject[]>([]);
   const redoRef = useRef<PodcastProject[]>([]);
 
@@ -398,9 +415,22 @@ function App() {
   const [playbackDisplayDuration, setPlaybackDisplayDuration] = useState(0);
   const [playbackKind, setPlaybackKind] = useState<'project' | 'block'>('project');
   const [elapsed, setElapsed] = useState(0);
-  const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
+
   const [rendering, setRendering] = useState(false);
   const [readyDownload, setReadyDownload] = useState<ReadyDownload | null>(null);
+
+  useEffect(() => {
+    const onLink = () => {
+      const target = readLink(location.hash);
+      if (!target.room || screen !== 'home') return;
+      if (target.token) history.replaceState(null, '', location.pathname + location.search);
+      setRoom(target.room);
+      setManager(target.token ? { ...target, name: '' } : undefined);
+      setPanel(target.token ? 'teacher' : 'join');
+    };
+    window.addEventListener('hashchange', onLink);
+    return () => window.removeEventListener('hashchange', onLink);
+  }, [screen]);
 
   const refreshProjects = useCallback(async () => {
     try {
@@ -425,47 +455,61 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
+  useEffect(() => {
+    if (!dirty && !editingLayer && !editingBlock) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, editingLayer, editingBlock]);
+
   const applyChange = useCallback((mutator: (draft: PodcastProject) => void, recordHistory = true) => {
-    setProject((current) => {
-      if (!current) return current;
-      if (recordHistory) {
-        undoRef.current.push(cloneProject(current));
-        if (undoRef.current.length > 40) undoRef.current.shift();
-        redoRef.current = [];
-      }
-      const draft = cloneProject(current);
-      mutator(draft);
-      syncLayerPauses(draft);
-      draft.updatedAt = new Date().toISOString();
-      return draft;
-    });
+    const current = latestProjectRef.current;
+    if (!current) return;
+    if (recordHistory) {
+      undoRef.current.push(cloneProject(current));
+      if (undoRef.current.length > 40) undoRef.current.shift();
+      redoRef.current = [];
+    }
+    const draft = cloneProject(current);
+    mutator(draft);
+    syncLayerPauses(draft);
+    draft.updatedAt = new Date().toISOString();
+    latestProjectRef.current = draft;
+    setProject(draft);
     setDirty(true);
     setSaveState('dirty');
   }, []);
 
+  const localQueue = useRef(Promise.resolve());
   const saveCurrentProject = useCallback(async (showToast = true) => {
-    if (!project) return;
+    if (!project) return false;
     setSaveState('saving');
     try {
-      await saveProject(project);
-      // A completed save must never replace edits made while it was running.
-      if (latestProjectRef.current === project) {
-        setDirty(false);
-        setSaveState('saved');
+      if (shared) await saveShared(shared, project);
+      else {
+        localQueue.current = localQueue.current.catch(() => {}).then(() => saveProject(project));
+        await localQueue.current;
       }
-      if (showToast) setToast('Projet sauvegardé sur cet appareil.');
-      if (showToast) await refreshProjects();
+      if (latestProjectRef.current !== project) return false;
+      setDirty(false);
+      setSaveError('');
+      setSaveState('saved');
+      if (showToast) setToast(shared ? 'Projet enregistré dans la classe.' : 'Projet sauvegardé sur cet appareil.');
+      return true;
     } catch (error) {
-      setSaveState('dirty');
-      setToast(error instanceof Error ? error.message : 'Échec de la sauvegarde.');
+      if (latestProjectRef.current === project) {
+        setSaveState('dirty');
+        setSaveError(errorText(error));
+      }
+      return false;
     }
-  }, [project, refreshProjects]);
+  }, [project, shared]);
 
   useEffect(() => {
     if (!project || !dirty) return;
-    const timeout = window.setTimeout(() => void saveCurrentProject(false), 800);
+    const timeout = window.setTimeout(() => void saveCurrentProject(false), shared ? 1400 : 800);
     return () => window.clearTimeout(timeout);
-  }, [dirty, project, saveCurrentProject]);
+  }, [dirty, project, shared, saveCurrentProject]);
 
   useEffect(() => {
     const flush = () => { const current = latestProjectRef.current; if (current && dirty) void saveProject(current).catch(error => setToast(error instanceof Error ? error.message : 'Échec de l’enregistrement automatique.')); };
@@ -482,7 +526,7 @@ function App() {
     playbackRef.current = null;
     if (controller) void controller.stop().catch(() => undefined);
     setPlaybackStatus('stopped');
-    setActiveBlockId(null);
+
   }, []);
 
   useEffect(() => () => { void stopPlayback(); }, [stopPlayback]);
@@ -517,9 +561,7 @@ function App() {
         if (!current) return;
         const value = current.getElapsed();
         setElapsed(value);
-        const active = getTimeline(project).find((entry) => value >= entry.start && value < entry.end);
-        setActiveBlockId(active?.block.id ?? null);
-        if (value >= current.totalDuration - 0.04) void stopPlayback();
+        if (value >= current.totalDuration - 0.04) { stopPlayback(); setElapsed(0); }
       }, 100);
     } catch (error) {
       if (request !== playbackRequestRef.current) return;
@@ -531,7 +573,7 @@ function App() {
   const togglePause = useCallback(async () => {
     const controller = playbackRef.current;
     if (!controller) {
-      await beginPlayback(elapsed);
+      await beginPlayback(project && elapsed < getProjectDuration(project) ? elapsed : 0);
       return;
     }
     if (playbackStatus === 'loading') return;
@@ -542,25 +584,27 @@ function App() {
       await controller.resume();
       setPlaybackStatus('playing');
     }
-  }, [beginPlayback, elapsed, playbackStatus]);
+  }, [beginPlayback, elapsed, playbackStatus, project]);
 
   const undo = useCallback(() => {
     if (!project || undoRef.current.length === 0) return;
     const previous = undoRef.current.pop()!;
     redoRef.current.push(cloneProject(project));
+    stopPlayback();
     setProject(previous);
     setDirty(true);
     setSaveState('dirty');
-  }, [project]);
+  }, [project, stopPlayback]);
 
   const redo = useCallback(() => {
     if (!project || redoRef.current.length === 0) return;
     const next = redoRef.current.pop()!;
     undoRef.current.push(cloneProject(project));
+    stopPlayback();
     setProject(next);
     setDirty(true);
     setSaveState('dirty');
-  }, [project]);
+  }, [project, stopPlayback]);
 
   const openProject = async (id: string) => {
     const loaded = await loadProject(id);
@@ -572,6 +616,7 @@ function App() {
     undoRef.current = [];
     redoRef.current = [];
     setProject(loaded);
+    setSaveError('');
     setDirty(false);
     setSaveState('saved');
     setElapsed(0);
@@ -580,7 +625,8 @@ function App() {
 
   const startSetup = () => {
     setSetupTitle('');
-    setSetupAuthor(''); setSetupMode('solo'); setSetupSpeakerOne(''); setSetupSpeakerTwo('');
+    setSetupAuthor('');
+    setNames(['','']);
     setScreen('setup');
   };
 
@@ -589,8 +635,8 @@ function App() {
       setToast('Indique un titre pour commencer.');
       return;
     }
-    const names = { 'voice-1': setupSpeakerOne.trim(), ...(setupMode === 'group' ? { 'voice-2': setupSpeakerTwo.trim() } : {}) };
-    const next = createProject(setupTitle, setupAuthor || Object.values(names).filter(Boolean).join(' et '), setupMode, names);
+    const next = createProject(setupTitle, setupAuthor || names.filter(Boolean).join(' et '), names.length > 1 ? 'group' : 'solo');
+    next.participants = names;
     setProject(next);
     undoRef.current = [];
     redoRef.current = [];
@@ -600,10 +646,15 @@ function App() {
   };
 
   const goHome = async () => {
-    if (dirty) await saveCurrentProject(false);
+    if (dirty && !await saveCurrentProject(false)) return;
+    if (shared?.teacher) setPanel('teacher');
+    setSelectedSectionId(null);
+    if (shared && !shared.teacher) history.replaceState(null, '', location.pathname + location.search);
+    setShared(undefined); setSaveError(''); setMessageStage(undefined);
     await stopPlayback();
     setScreen('home');
     setProject(null);
+    undoRef.current = []; redoRef.current = [];
     setElapsed(0);
     await refreshProjects();
   };
@@ -612,7 +663,7 @@ function App() {
     if (file.size > MAX_FILE_SIZE) throw new Error('Ce fichier dépasse la limite de 50 Mo.');
     const duration = knownDuration ?? await getAudioDuration(file);
     const asset: AudioAsset = { id: crypto.randomUUID(), name, mimeType, duration, blob: file, ...metadata };
-    applyChange((draft) => { draft.assets.push(asset); });
+    applyChange(draft => { draft.assets.push(asset); });
     return asset;
   };
 
@@ -708,12 +759,33 @@ function App() {
     }
   };
 
-  const projectDuration = project ? getProjectDuration(project) : 0;
   const timeline = useMemo(() => project ? getTimeline(project) : [], [project]);
+  const projectDuration = timeline.at(-1)?.end ?? 0;
+
+  const openShared = (session: Shared) => {
+    stopPlayback(); setElapsed(0); setSelectedSectionId(null);
+    undoRef.current = []; redoRef.current = [];
+    setShared(session); setRoom(session.room); setProject(session.saved);
+    setDirty(false); setSaveState('saved'); setSaveError(''); setPanel(undefined);
+    if (!session.teacher) history.replaceState(null, '', '#classe=' + session.room);
+    setScreen('editor'); setToast('');
+  };
+  const closeClass = () => {
+    if (location.hash.startsWith('#classe=')) history.replaceState(null, '', location.pathname + location.search);
+    setPanel(undefined); setManager(undefined);
+  };
+  const classModal = panel && <Modal wide={Boolean(manager)} title={panel === 'teacher' ? 'Espace enseignant' : panel === 'join' ? 'Rejoindre ma classe' : 'Sauvegarde en classe'} onClose={closeClass}>
+    <Classroom key={panel + room} panel={panel} manager={manager} room={room} project={project ?? undefined} create={createProject} onManage={setManager} onOpen={openShared} onClose={closeClass} />
+  </Modal>;
 
   if (screen === 'home') {
     return (
+      <>
+      {classModal}
+      {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+      {toast && <div className="toast" role="status">{toast}</div>}
       <HomeScreen
+        onClass={setPanel}
         projects={projects}
         onCreate={startSetup}
         onOpen={openProject}
@@ -735,6 +807,7 @@ function App() {
         onImport={importProjectFile}
         onHelp={() => setHelpOpen(true)}
       />
+      </>
     );
   }
 
@@ -742,10 +815,9 @@ function App() {
     return (
       <SetupScreen
         title={setupTitle}
-        author={setupAuthor}
+        author={setupAuthor} names={names} onNames={setNames}
         onTitle={setSetupTitle}
         onAuthor={setSetupAuthor}
-        mode={setupMode} onMode={setSetupMode} speakerOne={setupSpeakerOne} speakerTwo={setupSpeakerTwo} onSpeakerOne={setSetupSpeakerOne} onSpeakerTwo={setSetupSpeakerTwo}
         onBack={() => setScreen('home')}
         onFinish={finishSetup}
       />
@@ -759,6 +831,9 @@ function App() {
       <>
       <ExportScreen
         project={project}
+        shared={shared}
+        saved={!dirty}
+        saveError={saveError}
         duration={projectDuration}
         rendering={rendering}
         onBack={() => setScreen('editor')}
@@ -773,17 +848,49 @@ function App() {
     );
   }
 
+  const editorAssets = project.assets;
+  const newer = shared && (thread.feed?.revision ?? 0) > shared.revision;
   return (
     <div className="app-shell">
+      {classModal}
+      {teamOpen && <Modal title="Podcast et équipe" onClose={() => setTeamOpen(false)}>
+        <TeamEditor project={project} onSave={(title, author, participants) => {
+          applyChange(draft => {
+            Object.assign(draft, { title, author, participants });
+            for (const block of draft.blocks) {
+              if (Number(block.speaker?.split('-')[1]) > participants.length) delete block.speaker;
+              const jingle = block.jingle;
+              if (jingle) {
+                // Changing the group size should not reassign voices that are already recorded.
+                const speakers = { ...jingle.speakers };
+                for (const part of RADIO_JINGLE_PARTS) {
+                  if (jingle.takes?.[part]) speakers[part] = jingleSpeakerId(jingle, part, projectNames(project).length);
+                  if (Number(speakers[part]?.split('-')[1]) > participants.length) delete speakers[part];
+                }
+                jingle.speakers = speakers;
+              }
+            }
+          });
+          setTeamOpen(false);
+        }} />
+      </Modal>}
+      {shared && messageStage !== undefined && <Modal title="Messages du projet" onClose={() => setMessageStage(undefined)}>
+        <Messages project={project} session={shared} thread={thread} initial={messageStage} visit={(id, part) => {
+          setMessageStage(undefined); setSelectedSectionId(id);
+          const block = project.blocks.find(b => b.sectionId === id && b.type === 'jingle');
+          if (block && part) {
+            setEditingJinglePart(part); setEditingBlock(cloneBlock(block)); setEditingIsNew(false);
+          }
+        }} />
+      </Modal>}
       <EditorTopbar
         project={project}
         duration={projectDuration}
-        saveState={saveState}
+        saveState={saveState} shared={shared}
         savingFile={rendering}
         canUndo={undoRef.current.length > 0}
         canRedo={redoRef.current.length > 0}
         onHome={() => void goHome()}
-        onDetails={() => setProjectDetailsOpen(true)}
         onSave={() => void exportProjectFile()}
         onUndo={undo}
         onRedo={redo}
@@ -792,6 +899,39 @@ function App() {
       />
 
       <main className="editor-main" aria-label={`Montage de ${project.title}`}>
+        <div className="project-tools">
+          <button className="secondary-button compact" onClick={() => setTeamOpen(true)}>Équipe · {projectNames(project).length}</button>
+          {shared ? <>
+            <strong>{shared.name} · Code {shared.code}</strong>
+            <button className="secondary-button compact" onClick={() => setMessageStage('')}>Messages{thread.feed?.unread ? ' (' + thread.feed.unread + ')' : ''}</button>
+            <button className="primary-button compact" disabled={saveState === 'saving'} onClick={() => void saveCurrentProject()}>Enregistrer</button>
+            <button className="ghost-button compact" onClick={() => void goHome()}>{shared.teacher ? 'Retour à la classe' : 'Quitter le projet'}</button>
+          </> : <button className="primary-button compact" onClick={async () => {
+            if (!dirty || await saveCurrentProject(false)) setPanel('publish');
+          }}>Enregistrer dans ma classe</button>}
+        </div>
+        {(saveError || newer || thread.error) && <div className="class-warning" role="alert">
+          <span>{saveError || (newer ? 'Le projet a été modifié sur un autre appareil.' : thread.error)}</span>
+          {saveError && !newer && <button className="secondary-button compact" onClick={() => void saveCurrentProject()}>Réessayer</button>}
+          {shared && (newer || saveError) && <>
+            {dirty && <button className="secondary-button compact" onClick={() => void exportProjectFile()}>Télécharger ma version</button>}
+            <button className="secondary-button compact" disabled={saveState === 'saving'} onClick={async () => {
+              if (dirty && !window.confirm('Abandonner les changements non enregistrés et ouvrir la version de la classe ?')) return;
+              const current = project;
+              try {
+                const fresh = await loadShared(shared);
+                if (latestProjectRef.current === current) openShared(fresh);
+              } catch (err) { setSaveError(errorText(err)); }
+            }}>Ouvrir la dernière version</button>
+          </>}
+          {saveError && <button className="ghost-button compact" onClick={() => {
+            if (confirm('Quitter sans enregistrer les dernières modifications ?')) {
+              stopPlayback(); setElapsed(0); setShared(undefined); setProject(null); setDirty(false); setSaveError('');
+              if (shared?.teacher) setPanel('teacher');
+              setScreen('home'); void refreshProjects();
+            }
+          }}>Quitter sans enregistrer</button>}
+        </div>}
         <nav className="podcast-plan" aria-label="Plan du podcast">{project.sections.map((section, index) => <button key={section.id} aria-current={selectedSection?.id === section.id ? 'step' : undefined} onClick={() => setSelectedSectionId(section.id)}><span>{index + 1}</span>{section.title}</button>)}</nav>
 
         <div className="section-carousel-toolbar">
@@ -818,11 +958,22 @@ function App() {
               blocks={blocks}
               assets={project.assets}
               project={project}
+              onComment={shared ? () => setMessageStage(section.id) : undefined}
+              onAddLayer={(kind) => setEditingLayer({ sectionId: section.id, kind })}
               onEditLayer={(initial) => setEditingLayer({ sectionId: section.id, kind: initial.kind, initial })}
               onEditVoiceInTimeline={(voice) => setEditingLayer({ sectionId: section.id, kind: 'voice', initialVoiceId: voice.id })}
               onEditPart={() => setEditingLayer({ sectionId: section.id, kind: 'voice' })}
               onPreviewSection={() => playProject({ ...project, sections: [section], blocks }, 0)}
               onPreviewBlock={block => playProject({ ...project, sections: project.sections.map(item => ({ ...item, audioLayers: [] })), blocks: [block] }, 0)}
+              onRemoveTake={(block, part) => {
+                if (!window.confirm('Supprimer cette prise ? Le texte et les réglages seront conservés.')) return;
+                requestExclusivePreview('jingle-delete');
+                applyChange(draft => {
+                  const current = draft.blocks.find(b => b.id === block.id);
+                  const selected = current?.jingle?.takes?.[part];
+                  if (current?.jingle && selected) current.jingle = removeJingleTake(current.jingle, part, selected.assetId);
+                });
+              }}
               onToggleJinglePart={(block, part, included) => {
                 requestExclusivePreview('jingle-toggle'); stopPlayback();
                 applyChange(draft => {
@@ -839,6 +990,8 @@ function App() {
               selected={selectedSection?.id === section.id}
               onSelect={() => setSelectedSectionId(section.id)}
               onHelp={() => setSectionHelp(section)}
+              onAdd={() => setEditingLayer({ sectionId: section.id, kind: 'voice' })}
+              onAddVoice={() => setEditingLayer({ sectionId: section.id, kind: 'voice', newBlockType: 'voice' })}
               onMoveSection={(direction) => applyChange((draft) => {
                 const index = draft.sections.findIndex((item) => item.id === section.id);
                 const target = index + direction;
@@ -870,10 +1023,16 @@ function App() {
         elapsed={elapsed}
         duration={playbackStatus === 'stopped' ? projectDuration : playbackDisplayDuration}
         seekable={playbackKind === 'project'}
-        activeTitle={timeline.find((entry) => entry.block.id === activeBlockId)?.block.title}
+        timeline={timeline} sections={project.sections}
         onPlayPause={() => void togglePause()}
         onStop={() => { setElapsed(0); void stopPlayback(); }}
-        onSeek={(value) => { if (playbackKind !== 'project') return; setElapsed(value); if (playbackStatus !== 'stopped') void beginPlayback(value); }}
+        onSeek={(value, sectionId) => {
+          if (playbackKind !== 'project') return;
+          setElapsed(value);
+          if (sectionId) setSelectedSectionId(sectionId);
+          if (playbackStatus === 'paused') stopPlayback();
+          else if (playbackStatus !== 'stopped') void beginPlayback(value);
+        }}
       />
 
       {addSectionId && (
@@ -894,16 +1053,15 @@ function App() {
         <BlockEditorModal
           key={`${editingBlock.id}-${editingIsNew ? 'new' : 'edit'}`}
           block={editingBlock}
-          podcastTitle={project.title}
-          assets={project.assets}
-          speakerNames={project.speakerNames}
+          podcastTitle={project.title} participants={projectNames(project)}
+          assets={editorAssets}
           isNew={editingIsNew}
           initialJinglePart={editingIsNew ? undefined : editingJinglePart}
           onClose={closeBlockEditor}
           onSave={saveBlock}
           onDraft={keepBlockDraft}
           onRegisterAsset={registerAsset}
-          onPreview={(block) => playProject({ ...project, sections: project.sections.map((item) => ({ ...item, audioLayers: [] })), blocks: [block] }, 0)}
+          onPreview={(block) => playProject({ ...project, sections: project.sections.map((item) => ({ ...item, audioLayers: [] })), blocks: [block], assets: editorAssets }, 0)}
         />
       )}
 
@@ -912,7 +1070,6 @@ function App() {
         setEditingLayer(null);
       }} />}
       {readyDownload && <DownloadDialog file={readyDownload} onClose={() => setReadyDownload(null)} />}
-      {projectDetailsOpen && <Modal title="Ton projet" onClose={() => setProjectDetailsOpen(false)}><div className="editor-modal-body"><label className="field"><span>Titre du podcast</span><input value={project.title} onChange={event => applyChange(draft => { draft.title = event.target.value; })} /></label><label className="field"><span>Élève ou groupe</span><input value={project.author} onChange={event => applyChange(draft => { draft.author = event.target.value; })} /></label><div className="recording-mode-switch" role="group" aria-label="Travail en solo ou en groupe">{([['solo', 'Solo'], ['group', 'Groupe']] as const).map(([mode, label]) => <button key={mode} className={project.recordingMode === mode ? 'selected' : ''} aria-pressed={project.recordingMode === mode} onClick={() => applyChange(draft => { draft.recordingMode = mode; })}>{label}</button>)}</div><div className="speaker-name-fields">{(['voice-1', 'voice-2'] as const).filter(voice => voice === 'voice-1' || project.recordingMode !== 'solo').map((voice, index) => <label className="field" key={voice}><span>Voix {index + 1} · prénom</span><input value={project.speakerNames?.[voice] ?? ''} onChange={event => applyChange(draft => { draft.speakerNames = { 'voice-1': '', ...draft.speakerNames, [voice]: event.target.value }; })} /></label>)}</div></div><div className="modal-footer"><small>Enregistré automatiquement dans ce navigateur.</small><span className="footer-spacer" /><button className="primary-button" onClick={() => setProjectDetailsOpen(false)}>Terminé</button></div></Modal>}
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
       {sectionHelp && <SectionHelpModal section={sectionHelp} onClose={() => setSectionHelp(null)} />}
       {toast && <div className="toast" role="status">{toast}</div>}
@@ -921,6 +1078,7 @@ function App() {
 }
 
 function HomeScreen({
+  onClass,
   projects,
   onCreate,
   onOpen,
@@ -929,6 +1087,7 @@ function HomeScreen({
   onImport,
   onHelp,
 }: {
+  onClass: (panel: Panel) => void;
   projects: PodcastProject[];
   onCreate: () => void;
   onOpen: (id: string) => void;
@@ -942,7 +1101,7 @@ function HomeScreen({
     <div className="home-screen">
       <header className="home-header">
         <div className="brand"><span className="brand-mark">PF</span><span>{APP_NAME}</span></div>
-        <button className="ghost-button" onClick={onHelp}>? Aide</button>
+        <div className="class-actions"><button className="secondary-button compact" onClick={() => onClass('teacher')}>Espace enseignant</button><button className="ghost-button compact" onClick={onHelp}>? Aide</button></div>
       </header>
       <main className="home-content">
         <section className="home-hero">
@@ -950,15 +1109,16 @@ function HomeScreen({
           <h1>{projects.length ? 'Prêt à continuer ton podcast ?' : 'Ton premier podcast commence ici.'}</h1>
           <p>{WELCOME_TEXT}</p>
           <div className="hero-actions">
-            <button className="primary-button large" onClick={onCreate}>Créer un nouveau podcast</button>
-            {projects[0] && <button className="secondary-button large" onClick={() => onOpen(projects[0].id)}>Reprendre « {projects[0].title} »</button>}
+            <button className="primary-button large" onClick={() => onClass('join')}>Rejoindre ma classe</button>
+            <button className="secondary-button large" onClick={onCreate}>Créer un nouveau podcast</button>
+            <button className="secondary-button large" disabled={projects.length === 0} onClick={() => document.getElementById('saved-projects')?.scrollIntoView({ behavior: 'smooth' })}>Reprendre un projet</button>
           </div>
-          <p className="privacy-line">🔒 Tes fichiers restent sur cet appareil. Rien n’est envoyé sur internet.</p>
+          <p className="privacy-line">Sans classe, ton projet reste sur cet appareil. Avec ta classe, retrouve-le grâce à ton code.</p>
         </section>
 
         <section id="saved-projects" className="saved-projects">
           <div className="section-heading-row">
-            <div><h2>Projets enregistrés</h2><p>Les projets restent dans ce navigateur tant que ses données ne sont pas effacées.</p></div>
+            <div><h2>Projets sur cet appareil</h2><p>Les projets restent dans ce navigateur tant que ses données ne sont pas effacées.</p></div>
             <button className="secondary-button" onClick={() => inputRef.current?.click()}>Ouvrir une sauvegarde</button>
             <input ref={inputRef} type="file" accept=".podfacile,application/json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} />
           </div>
@@ -985,9 +1145,9 @@ function HomeScreen({
   );
 }
 
-function SetupScreen({ title, author, mode, onMode, speakerOne, speakerTwo, onSpeakerOne, onSpeakerTwo, onTitle, onAuthor, onBack, onFinish }: {
+function SetupScreen({ title, author, names, onNames, onTitle, onAuthor, onBack, onFinish }: {
   title: string;
-  author: string; mode: 'solo' | 'group'; onMode: (value: 'solo' | 'group') => void; speakerOne: string; speakerTwo: string; onSpeakerOne: (value: string) => void; onSpeakerTwo: (value: string) => void;
+  author: string; names: string[]; onNames: (names: string[]) => void;
   onTitle: (value: string) => void;
   onAuthor: (value: string) => void;
   onBack: () => void;
@@ -999,28 +1159,27 @@ function SetupScreen({ title, author, mode, onMode, speakerOne, speakerTwo, onSp
       <main className="setup-content setup-content-simple">
         <h1>Nouveau podcast</h1>
         <p className="lead">Choisis un titre. Un jingle, une introduction, une partie principale et une conclusion seront prêts pour toi. Tu pourras l’adapter.</p>
-        <div className="recording-mode-switch" role="group" aria-label="Qui crée le podcast ?">{([['solo', 'Je travaille seul'], ['group', 'Nous travaillons en groupe']] as const).map(([value, label]) => <button key={value} className={mode === value ? 'selected' : ''} aria-pressed={mode === value} onClick={() => onMode(value)}>{label}</button>)}</div>
         <div className="setup-form-grid setup-form-simple">
           <label className="field"><span>Titre du podcast <b>*</b></span><input autoFocus value={title} onChange={(event) => onTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && title.trim()) onFinish(); }} placeholder="Ex. Magellan : héros ou envahisseur ?" /></label>
-          <label className="field"><span>{mode === 'solo' ? 'Nom du projet ou de l’élève' : 'Nom du groupe'} <small>(facultatif)</small></span><input value={author} onChange={(event) => onAuthor(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && title.trim()) onFinish(); }} placeholder="Ex. Groupe 3" /></label>
+          <label className="field"><span>Nom de l’élève ou du groupe <small>(facultatif)</small></span><input value={author} onChange={(event) => onAuthor(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && title.trim()) onFinish(); }} placeholder="Ex. Groupe 3" /></label>
+          <TeamFields names={names} change={onNames} />
         </div>
-        <div className="speaker-name-fields"><label className="field"><span>{mode === 'solo' ? 'Ton prénom' : 'Voix 1 · prénom'} <small>(facultatif)</small></span><input value={speakerOne} onChange={event => onSpeakerOne(event.target.value)} placeholder="Ex. Lina" /></label>{mode === 'group' && <label className="field"><span>Voix 2 · prénom <small>(facultatif)</small></span><input value={speakerTwo} onChange={event => onSpeakerTwo(event.target.value)} placeholder="Ex. Sami" /></label>}</div>
         <div className="setup-footer"><button className="secondary-button large" onClick={onBack}>Annuler</button><button className="primary-button large" disabled={!title.trim()} onClick={onFinish}>Créer le podcast →</button></div>
       </main>
     </div>
   );
 }
 
-function EditorTopbar({ project, duration, saveState, savingFile, canUndo, canRedo, onHome, onDetails, onSave, onUndo, onRedo, onHelp, onExport }: {
-  project: PodcastProject; duration: number; saveState: 'saved' | 'dirty' | 'saving'; savingFile: boolean; canUndo: boolean; canRedo: boolean;
-  onHome: () => void; onDetails: () => void; onSave: () => void; onUndo: () => void; onRedo: () => void; onHelp: () => void; onExport: () => void;
+function EditorTopbar({ project, shared, duration, saveState, savingFile, canUndo, canRedo, onHome, onSave, onUndo, onRedo, onHelp, onExport }: {
+  project: PodcastProject; shared?: Shared; duration: number; saveState: 'saved' | 'dirty' | 'saving'; savingFile: boolean; canUndo: boolean; canRedo: boolean;
+  onHome: () => void; onSave: () => void; onUndo: () => void; onRedo: () => void; onHelp: () => void; onExport: () => void;
 }) {
   return (
     <header className="editor-topbar">
       <button className="brand-button" onClick={onHome}><span className="brand-mark">PF</span><span className="brand-name">{APP_NAME}</span></button>
-      <div className="topbar-project"><button className="project-title-button" onClick={onDetails} title="Modifier le titre et le groupe">{project.title} <small>✎</small></button><span className={`save-indicator ${saveState}`}>{saveState === 'saved' ? '✓ Enregistré dans ce navigateur' : saveState === 'saving' ? 'Enregistrement automatique…' : 'Enregistrement automatique…'}</span></div>
+      <div className="topbar-project"><strong>{project.title}</strong><span className={`save-indicator ${saveState}`}>{saveState === 'saved' ? (shared ? '✓ Enregistré dans la classe' : '✓ Enregistré automatiquement ici') : saveState === 'saving' ? 'Enregistrement automatique…' : '● Enregistrement automatique en attente'}</span></div>
       <div className="topbar-actions">
-        <button className="toolbar-button backup-button" aria-label="Sauvegarder le projet dans un fichier" title="Télécharger une sauvegarde complète pour reprendre le projet sur un autre appareil" disabled={savingFile} onClick={onSave}>💾 <span>{savingFile ? 'Préparation…' : 'Sauvegarder le projet'}</span><small>Pour le modifier plus tard</small></button>
+        <button className="toolbar-button backup-button" aria-label="Sauvegarder le projet dans un fichier" title="Télécharger une sauvegarde complète pour reprendre le projet sur un autre appareil" disabled={savingFile} onClick={onSave}>💾 <span>{savingFile ? 'Préparation…' : 'Fichier'}</span></button>
         <button className="toolbar-button" disabled={!canUndo} onClick={onUndo} title="Annuler">↶</button>
         <button className="toolbar-button" disabled={!canRedo} onClick={onRedo} title="Rétablir">↷</button>
         <button className="toolbar-button" aria-label="Aide" onClick={onHelp}>? <span>Aide</span></button>
@@ -1032,18 +1191,18 @@ function EditorTopbar({ project, duration, saveState, savingFile, canUndo, canRe
 }
 
 function SectionPanel({
-  section, sectionIndex, sectionCount, blocks, assets, duration, project, onEditLayer, onDeleteLayer, onEditVoiceInTimeline, onPreviewSection, onPreviewBlock, onEditPart, onToggleJinglePart,
-  onRename, selected, onSelect, onHelp, onMoveSection, onDeleteSection, onEdit, onDelete,
+  section, sectionIndex, sectionCount, blocks, assets, duration, project, onAddLayer, onEditLayer, onDeleteLayer, onEditVoiceInTimeline, onPreviewSection, onPreviewBlock, onEditPart, onToggleJinglePart, onRemoveTake,
+  onRename, selected, onSelect, onHelp, onComment, onAdd, onAddVoice, onMoveSection, onDeleteSection, onEdit, onDelete,
 }: {
   section: PodcastSection; sectionIndex: number; sectionCount: number; blocks: PodcastBlock[]; assets: AudioAsset[]; duration: number; project: PodcastProject;
-  onEditPart: () => void; onEditLayer: (layer: SectionAudioLayer) => void; onDeleteLayer: (layer: SectionAudioLayer) => void;
+  onAddLayer: (kind: 'music' | 'sfx') => void; onEditPart: () => void; onEditLayer: (layer: SectionAudioLayer) => void; onDeleteLayer: (layer: SectionAudioLayer) => void;
   onEditVoiceInTimeline: (block: PodcastBlock) => void; onPreviewSection: () => Promise<PreviewSession>; onPreviewBlock: (block: PodcastBlock) => Promise<PreviewSession>;
+  onRemoveTake: (block: PodcastBlock, part: JingleVoicePart) => void;
   onToggleJinglePart: (block: PodcastBlock, part: JingleVoicePart, included: boolean) => void;
-  onRename: (title: string) => void; selected: boolean; onSelect: () => void; onHelp: () => void;
+  onComment?: () => void; onRename: (title: string) => void; selected: boolean; onSelect: () => void; onHelp: () => void; onAdd: () => void; onAddVoice: () => void;
   onMoveSection: (direction: -1 | 1) => void; onDeleteSection: () => void; onEdit: (block: PodcastBlock, part?: JingleVoicePart) => void; onDelete: (block: PodcastBlock) => void;
 }) {
   const mainJingle = blocks.find(block => block.type === 'jingle');
-  const jingleReady = mainJingle ? (isGuidedJingle(mainJingle) ? getGuidedJinglePlan(mainJingle, assets).ready : getBlockDuration(mainJingle, assets) > 0) : false;
   return <section className={`podcast-section ${section.kind === 'jingle' ? 'jingle-section' : ''} ${selected ? 'selected-section' : ''}`} data-section-id={section.id} onPointerDown={onSelect} onFocusCapture={onSelect}>
     <div className="podcast-section-header">
       <button className="section-select-button" aria-label={`Sélectionner ${section.title}`} aria-pressed={selected} onClick={onSelect}>{sectionIndex + 1}</button>
@@ -1056,30 +1215,28 @@ function SectionPanel({
       <button className="mini-button danger" onClick={onDeleteSection} title="Supprimer la partie">×</button>
     </div>
     <div className="block-stack">
-      <div className="section-edit-action"><div className="section-primary-actions">
-        {section.kind === 'jingle' ? mainJingle && <><button className="secondary-button compact" onClick={() => onEdit(mainJingle)}>✎ Modifier le jingle</button><TimedPreviewButton previewId={`jingle-section-${mainJingle.id}`} label="Écouter le jingle" disabled={!jingleReady} onStart={onPreviewSection} /></> : <><button className="secondary-button compact" onClick={onEditPart}>✎ Modifier la partie</button>{duration > 0 && <TimedPreviewButton previewId={`section-${section.id}`} label="Écouter cette partie" onStart={onPreviewSection} />}</>}
-      </div></div>
+      <div className="section-edit-action">{section.kind === 'jingle' ? mainJingle && <button className="secondary-button compact" onClick={() => onEdit(mainJingle)}>✎ Éditer le jingle</button> : <button className="secondary-button compact" onClick={onEditPart}>✎ Éditer la partie</button>}{onComment && <button className="ghost-button compact" onClick={onComment}>Commenter</button>}</div>
       {section.kind !== 'jingle' && <SectionAudioOverview project={project} sectionId={section.id} onEdit={onEditLayer} onVoice={onEditVoiceInTimeline} />}
       {!blocks.length && <div className="empty-section"><strong>{section.kind === 'jingle' ? 'Prépare une courte signature sonore.' : 'À toi de parler !'}</strong><p>{sectionGuideContent[section.guideType ?? 'part'].prompts[0]}</p></div>}
       {blocks.map(block => {
-        if (block.type === 'jingle' && ['guided-v7', 'guided-v8', 'guided-v9'].includes(block.jingle?.production ?? '') && block.jingle?.takes) return <JingleSectionOverview key={block.id} block={block} assets={assets} podcastTitle={project.title} onEdit={part => onEdit(block, part)} onToggle={(part, included) => onToggleJinglePart(block, part, included)} Preview={TimedPreviewButton} />;
-        if (block.type === 'jingle') return <p className="draft-note" key={block.id}>{jingleReady ? '✓ Jingle prêt' : 'Jingle à préparer · ouvre l’éditeur'}</p>;
+        if (block.type === 'jingle' && ['guided-v7', 'guided-v8', 'guided-v9'].includes(block.jingle?.production ?? '') && block.jingle?.takes) return <JingleSectionOverview participants={projectNames(project)} onRemove={part => onRemoveTake(block, part)} key={block.id} block={block} assets={assets} podcastTitle={project.title} onEdit={part => onEdit(block, part)} onToggle={(part, included) => onToggleJinglePart(block, part, included)} onPreview={onPreviewSection} Preview={TimedPreviewButton} />;
         const layer = section.audioLayers?.find(item => item.pauseBlockId === block.id);
-        return <SectionBlockCard key={block.id} block={block} assets={assets} speakerNames={project.speakerNames} onEdit={() => layer ? onEditLayer(layer) : onEdit(block)} onDelete={() => layer ? onDeleteLayer(layer) : onDelete(block)} onPreview={() => onPreviewBlock(block)} />;
+        return <SectionBlockCard key={block.id} block={block} assets={assets} speakerNames={project.speakerNames} participants={projectNames(project)} onEdit={() => layer ? onEditLayer(layer) : onEdit(block)} onDelete={() => layer ? onDeleteLayer(layer) : onDelete(block)} onPreview={() => onPreviewBlock(block)} />;
       })}
+      {section.kind !== 'jingle' && <div className="narrative-actions"><button className="primary-button compact" onClick={onAddVoice}>🎙 Enregistrer une voix</button><button className="ghost-button compact" onClick={onAdd}>＋ Transition ou pause</button>{duration > 0 && <TimedPreviewButton previewId={`section-${section.id}`} label="Écouter cette partie" onStart={onPreviewSection} />}</div>}
     </div>
   </section>;
 }
 
-function SectionBlockCard({ block, assets, speakerNames, onEdit, onDelete, onPreview }: {
-  block: PodcastBlock; assets: AudioAsset[]; speakerNames?: PodcastProject['speakerNames']; onEdit: () => void; onDelete: () => void; onPreview: () => Promise<PreviewSession>;
+function SectionBlockCard({ block, assets, speakerNames, participants, onEdit, onDelete, onPreview }: {
+  block: PodcastBlock; assets: AudioAsset[]; speakerNames?: PodcastProject['speakerNames']; participants?: string[]; onEdit: () => void; onDelete: () => void; onPreview: () => Promise<PreviewSession>;
 }) {
   const duration = getBlockDuration(block, assets);
   const unprepared = block.type === 'jingle' && duration === 0;
   const title = block.type === 'silence' && block.title === 'Pause' ? 'Pause/Musique seule' : block.title;
   const label = block.type === 'voice' ? 'cette voix' : block.type === 'silence' ? 'cette pause' : block.type === 'transition' ? 'cette transition' : 'cet élément';
   const draft = block.type === 'voice' && !block.assetId;
-  const speaker = block.type === 'voice' && block.speaker ? `${voiceSpeakerLabel(block.speaker, speakerNames)} · ` : '';
+  const speaker = block.type === 'voice' && block.speaker ? `${voiceSpeakerLabel(block.speaker, speakerNames, participants)} · ` : '';
   return <SectionElementCard className={`block-${block.type} ${block.type === 'voice' ? voiceSpeakerClass(block.speaker) : ''}`} icon={blockIcons[block.type]} title={title} detail={draft ? 'Texte prêt · voix à enregistrer' : unprepared ? 'À préparer' : `${speaker}${duration.toFixed(1).replace('.', ',')} s${block.voiceEffect !== 'none' ? ' · ' + voiceEffectLabels[block.voiceEffect] : ''}`} onEdit={onEdit} onDelete={onDelete}>
     {draft && block.script && <p className="draft-script-preview">{block.script}</p>}
     <TimedPreviewButton previewId={`element-${block.id}`} label={`Écouter ${label}`} disabled={unprepared || duration <= 0} onStart={onPreview} />
@@ -1144,13 +1301,13 @@ function AddBlockModal({ onClose, onChoose }: { onClose: () => void; onChoose: (
       <div className="add-choice-grid">
         {choices.map((choice) => <button key={choice.type} className={`add-choice block-${choice.type}`} onClick={() => onChoose(choice.type)}><span>{blockIcons[choice.type]}</span><strong>{choice.title}</strong><small>{choice.description}</small></button>)}
       </div>
-      <p className="privacy-note">🔒 Les enregistrements et fichiers importés restent sur cet appareil.</p>
+      <p className="privacy-note">En classe, le professeur et ton équipe peuvent écouter les prises que tu valides.</p>
     </Modal>
   );
 }
 
-function BlockEditorModal({ block: initialBlock, assets, podcastTitle, isNew, initialJinglePart, onBusyChange, onClose, onSave, onDraft, speakerNames, onRegisterAsset, onPreview }: {
-  onDraft?: (block: PodcastBlock) => void; speakerNames?: PodcastProject['speakerNames']; onBusyChange?: (busy: boolean) => void; initialJinglePart?: JingleVoicePart; block: PodcastBlock; assets: AudioAsset[]; podcastTitle: string; isNew: boolean; onClose: () => void; onSave: (block: PodcastBlock) => void;
+function BlockEditorModal({ block: initialBlock, participants, assets, podcastTitle, isNew, initialJinglePart, onBusyChange, onClose, onSave, onDraft, onRegisterAsset, onPreview }: {
+  participants?: string[]; onDraft?: (block: PodcastBlock) => void; onBusyChange?: (busy: boolean) => void; initialJinglePart?: JingleVoicePart; block: PodcastBlock; assets: AudioAsset[]; podcastTitle: string; isNew: boolean; onClose: () => void; onSave: (block: PodcastBlock) => void;
   onRegisterAsset: (blob: Blob, name: string, mimeType?: string, knownDuration?: number, metadata?: Pick<AudioAsset, 'source' | 'libraryId'>) => Promise<AudioAsset>;
   onPreview: (block: PodcastBlock) => Promise<PreviewSession>;
 }) {
@@ -1310,7 +1467,7 @@ function BlockEditorModal({ block: initialBlock, assets, podcastTitle, isNew, in
       <Modal title={`${isNew ? 'Ajouter' : 'Modifier'} : ${blockLabels[block.type]}`} onClose={() => { if (!voiceBusy && !transcriptionBusy && !transitionLoadingId) onClose(); }} wide>
         <div className="editor-modal-body">
           {block.type !== 'jingle' && <label className="field"><span>Nom de l’élément</span><input value={block.title} onChange={(event) => update('title', event.target.value)} /></label>}
-          {block.type === 'voice' && <label className="field voice-speaker-select"><span>Voix dans cet enregistrement</span><select value={block.speaker ?? (isNew ? 'voice-1' : '')} onChange={event => update('speaker', (event.target.value || undefined) as PodcastBlock['speaker'])}><option value="">Non définie</option><option value="voice-1">{speakerNames?.['voice-1'] || 'Voix 1'}</option><option value="voice-2">{speakerNames?.['voice-2'] || 'Voix 2'}</option><option value="both">{speakerNames?.['voice-1'] && speakerNames?.['voice-2'] ? `${speakerNames['voice-1']} et ${speakerNames['voice-2']}` : 'Voix 1 et 2'}</option></select></label>}
+          {block.type === 'voice' && <SpeakerChoice names={participants} value={block.speaker} change={v => update('speaker', v)} />}
           {block.type === 'voice' && <div className="voice-recording-workspace"><VoiceScript value={block.script ?? ''} onChange={text => update('script', text)} asset={selectedAsset} start={block.trimStart} end={block.trimEnd || selectedAsset?.duration} disabled={voiceBusy} onBusyChange={setTranscriptionBusy} /><fieldset className="voice-recorder" disabled={transcriptionBusy}><Recorder showHint={false} onBusyChange={setVoiceBusy} onReady={async (blob, duration) => { const asset = await onRegisterAsset(blob, 'Prise vocale', blob.type, duration, { source: 'recording' }); setBlock(current => keepVoiceTake(current, asset)); }} /></fieldset></div>}
           {block.type === 'voice' && <RecordingTakeList takes={voiceTakes(block)} assets={assets} selectedAssetId={block.assetId} disabled={voiceBusy || transcriptionBusy} onSelect={take => { requestExclusivePreview('take-selection'); setBlock(current => selectVoiceTake(current, take)); }} onPreview={take => onPreview(selectVoiceTake(block, take))} Preview={TimedPreviewButton} />}
 
@@ -1329,7 +1486,7 @@ function BlockEditorModal({ block: initialBlock, assets, podcastTitle, isNew, in
             </div>
           )}
 
-          {selectedAsset && block.type !== 'transition' && (
+          {selectedAsset && block.type !== 'transition' && block.type !== 'voice' && (
             <details className="optional-settings"><summary>Raccourcir cet enregistrement <small>facultatif</small></summary><TrimControl asset={selectedAsset} start={block.trimStart} end={block.trimEnd || selectedAsset.duration} onChange={(start, end) => setBlock((current) => ({ ...current, trimStart: start, trimEnd: end, duration: end - start, voiceCues: current.voiceCues?.filter((cue) => cue.at < end - start) }))} /></details>
           )}
 
@@ -1377,7 +1534,7 @@ function BlockEditorModal({ block: initialBlock, assets, podcastTitle, isNew, in
           )}
 
           {block.type === 'jingle' && (
-            <JingleWizard initialPart={initialJinglePart} block={block} assets={assets} podcastTitle={podcastTitle} onBlock={setBlock} onRegisterAsset={onRegisterAsset} onPreview={onPreview} onSave={onSave} onClose={onClose} onBusyChange={setVoiceBusy} speakerNames={speakerNames} isNew={isNew} FilePicker={FilePicker} Preview={TimedPreviewButton} Recorder={Recorder} />
+            <JingleWizard participants={participants} initialPart={initialJinglePart} block={block} assets={assets} podcastTitle={podcastTitle} onBlock={setBlock} onRegisterAsset={onRegisterAsset} onPreview={onPreview} onSave={onSave} onClose={onClose} onBusyChange={setVoiceBusy} isNew={isNew} FilePicker={FilePicker} Preview={TimedPreviewButton} Recorder={Recorder} />
           )}
 
           {(block.type === 'music' || block.type === 'sfx') && (
@@ -1413,7 +1570,11 @@ function BlockEditorModal({ block: initialBlock, assets, podcastTitle, isNew, in
                   </div>
                 )}
               </div></details>}
-              <p className="voice-arrangement-note">Clique sur la voix dans la trame pour régler son volume et ses effets.</p>
+              <details className="jingle-voice-settings voice-options">
+                <summary>Réglages de la voix <small>Clarté, volume et effets</small></summary>
+                <VoiceSettings block={block} onChange={values => setBlock(current => ({ ...current, ...values }))} />
+              </details>
+              <p className="voice-arrangement-note">Pour raccourcir la prise, sélectionne-la dans la partie après l’ajout. Pense à enregistrer la partie.</p>
             </>
           )}
 
@@ -1801,21 +1962,22 @@ function ChoiceSetting({ title, value, options, onChange }: { title: string; val
   return <div className="choice-setting"><h3>{title}</h3><div className="choice-buttons">{options.map(([key, label]) => <button key={key} className={value === key ? 'selected' : ''} onClick={() => onChange(key)}>{label}</button>)}</div></div>;
 }
 
-function GlobalPlayer({ status, elapsed, duration, seekable, activeTitle, onPlayPause, onStop, onSeek }: {
-  status: 'stopped' | 'loading' | 'playing' | 'paused'; elapsed: number; duration: number; seekable: boolean; activeTitle?: string;
-  onPlayPause: () => void; onStop: () => void; onSeek: (value: number) => void;
+function GlobalPlayer({ status, elapsed, duration, seekable, timeline, sections, onPlayPause, onStop, onSeek }: {
+  status: 'stopped' | 'loading' | 'playing' | 'paused'; elapsed: number; duration: number; seekable: boolean; timeline: ReturnType<typeof getTimeline>; sections: PodcastSection[];
+  onPlayPause: () => void; onStop: () => void; onSeek: (value: number, sectionId?: string) => void;
 }) {
   return (
     <div className="global-player">
-      <button className="player-main-button" aria-label={status === 'playing' ? 'Mettre le podcast en pause' : 'Écouter le podcast complet'} title={status === 'playing' ? 'Mettre le podcast en pause' : 'Écouter le podcast complet'} disabled={duration <= 0 || status === 'loading'} onClick={onPlayPause} aria-busy={status === 'loading'}>{status === 'loading' ? <i className="preview-spinner" /> : status === 'playing' ? 'Ⅱ' : '▶'}</button>
-      <button className="player-stop-button" aria-label="Arrêter la lecture" disabled={status === 'stopped'} onClick={onStop}>■</button>
-      <div className="player-track"><div className="player-title"><strong>{duration > 0 ? `Podcast complet${activeTitle ? ' · ' + activeTitle : ''}` : 'Enregistre une première voix'}</strong><span>{formatTime(elapsed)} / {formatTime(duration)}</span></div><input aria-label="Position de lecture" type="range" min="0" max={Math.max(0.01, duration)} step="0.05" value={Math.min(elapsed, duration)} disabled={duration <= 0 || !seekable} onChange={(event) => onSeek(Number(event.target.value))} /></div>
+      <button className="player-main-button" aria-label={status === 'playing' ? 'Mettre le podcast en pause' : 'Écouter le podcast'} disabled={duration <= 0 || status === 'loading'} onClick={onPlayPause} aria-busy={status === 'loading'}>{status === 'loading' ? <i className="preview-spinner" /> : status === 'playing' ? 'Ⅱ' : '▶'}</button>
+      <button className="player-stop-button" aria-label="Arrêter la lecture" disabled={status === 'stopped' && !elapsed} onClick={onStop}>■</button>
+      <PodcastTrack timeline={timeline} sections={sections} duration={duration} elapsed={elapsed} seekable={seekable} onSeek={onSeek} />
     </div>
   );
 }
 
-function ExportScreen({ project, duration, rendering, onBack, onListen, onExportAudio, onExportProject, onFix }: {
-  project: PodcastProject; duration: number; rendering: boolean; onBack: () => void; onListen: () => Promise<PreviewSession>; onExportAudio: (format: 'mp3' | 'wav') => void; onExportProject: () => void; onFix: (sectionId: string) => void;
+function ExportScreen({ project, shared, saved, saveError, duration, rendering, onBack, onListen, onExportAudio, onExportProject, onFix }: {
+  shared?: Shared; saved: boolean; saveError: string; onFix: (sectionId: string) => void;
+  project: PodcastProject; duration: number; rendering: boolean; onBack: () => void; onListen: () => Promise<PreviewSession>; onExportAudio: (format: 'mp3' | 'wav') => void; onExportProject: () => void;
 }) {
   const [format, setFormat] = useState<'mp3' | 'wav'>('mp3');
   const [checklist, setChecklist] = useState<boolean[]>([false, false, false]);
@@ -1844,7 +2006,18 @@ function ExportScreen({ project, duration, rendering, onBack, onListen, onExport
         <TimedPreviewButton previewId="export-full-podcast" onStart={onListen} disabled={duration <= 0} label="Écouter le podcast complet" />
         <section className="checks-panel"><h3>À vérifier</h3>{warnings.length === 0 ? <div className="check-success">✓ Les voix sont prêtes.</div> : warnings.map(warning => <div className="warning-row actionable-warning" key={warning.text}><span>⚠ {warning.text}</span><button className="secondary-button compact" onClick={() => onFix(warning.sectionId)}>Ouvrir</button></div>)}{omitted.map(section => <div className="optional-omission" key={section.id}><span>{section.title} n’est pas inclus · facultatif</span><button className="ghost-button compact" onClick={() => onFix(section.id)}>Préparer</button></div>)}</section>
         <section className="export-actions-panel"><div><h3>Le podcast à écouter</h3><p>Un fichier audio à partager.</p><details className="export-format-details"><summary>Autre format</summary><label className="export-format-label">Format <select aria-label="Format audio" value={format} disabled={rendering} onChange={event => setFormat(event.target.value as 'mp3' | 'wav')}><option value="mp3">MP3 · fichier léger</option><option value="wav">WAV · sans compression</option></select></label></details></div><button className="primary-button large" disabled={rendering || duration <= 0} onClick={() => onExportAudio(format)}>{rendering ? 'Création…' : `Télécharger le podcast (.${format})`}</button></section>
-        <section className="export-actions-panel secondary"><div><h3>Le projet à reprendre</h3><p>Le fichier .podfacile garde les textes, toutes les prises et le montage. Ouvre cette sauvegarde sur l’accueil pour continuer, même sur un autre ordinateur.</p></div><button className="secondary-button" disabled={rendering} onClick={onExportProject}>Sauvegarder le projet</button></section>
+        <section className="export-actions-panel secondary">
+          <div>
+            <h3>{shared ? 'Reprendre le projet en classe' : 'Garder ton projet pour le modifier'}</h3>
+            {shared ? <>
+              {saveError ? <p role="alert">{saveError} Reviens au montage pour vérifier la sauvegarde.</p>
+                : <p role="status">{saved ? '✓ Enregistré dans la classe' : 'Enregistrement en cours… Attends la confirmation avant de quitter.'}</p>}
+              <p>{shared.teacher ? 'Retrouvez ce projet avec le lien privé de gestion de la classe.'
+                : <>Pour continuer sur un autre appareil, ouvre le lien de la classe et entre le code <strong>{shared.code}</strong>.</>} Le téléchargement d’une copie est facultatif.</p>
+            </> : <p>Pour retrouver ton projet sur un autre appareil, retourne au montage et choisis « Enregistrer dans ma classe ». Tu peux aussi télécharger une copie complète et l’ouvrir depuis l’accueil.</p>}
+          </div>
+          <button className="secondary-button" disabled={rendering} onClick={onExportProject}>Télécharger la sauvegarde</button>
+        </section>
         <section className="session-checklist"><h3>Avant de partir</h3>{['J’ai écouté le podcast.', 'J’ai téléchargé le fichier audio.', 'J’ai sauvegardé le projet pour la prochaine fois.'].map((label, index) => <label className="check-row" key={label}><input type="checkbox" checked={checklist[index]} onChange={event => setChecklist(current => current.map((value, i) => i === index ? event.target.checked : value))} />{label}</label>)}</section>
         {(jingleCredits.length > 0 || libraryCredits.length > 0) && <section className="export-panel"><h3>Crédits des musiques et des sons</h3><p>À joindre à la description si tu publies ton podcast.</p>{jingleCredits.map((bed) => <p key={bed.id}>{bed.title} — {bed.author} · <a href={bed.licenseUrl} target="_blank" rel="noreferrer">{bed.licenseName}</a></p>)}{libraryCredits.map(preset => <p key={preset.id}>{preset.title} — {preset.author} · <a href={preset.licenseUrl} target="_blank" rel="noreferrer">{preset.license}</a></p>)}<button className="secondary-button" onClick={() => downloadBlob(new Blob([creditsText], { type: 'text/plain;charset=utf-8' }), `${safeFilename(project.title)}-credits.txt`)}>Télécharger les crédits</button></section>}
       </main>
@@ -1853,7 +2026,7 @@ function ExportScreen({ project, duration, rendering, onBack, onListen, onExport
 }
 
 function HelpModal({ onClose }: { onClose: () => void }) {
-  return <Modal title="Aide rapide" onClose={onClose}><div className="help-steps"><div><span>1</span><p><strong>Enregistre les voix.</strong><br />Dans chaque partie, ajoute tes voix puis les transitions ou pauses utiles.</p></div><div><span>2</span><p><strong>Place les musiques de fond.</strong><br />Ouvre les pistes de la partie. Ajoute la musique, choisis l’extrait puis déplace et découpe le son en écoutant le mixage avec les voix.</p></div><div><span>3</span><p><strong>Ajoute les ambiances et bruitages.</strong><br />Choisis une ambiance pour le décor, ou un bruitage court pour une action ou une transition. Place-les sur la trame en écoutant avec les voix.</p></div><div><span>4</span><p><strong>Écoute et télécharge.</strong><br />Vérifie la partie ou le podcast complet, puis télécharge le MP3 (ou le WAV) et une sauvegarde .podfacile.</p></div></div><div className="important-note"><strong>Important</strong><p>Les projets enregistrés uniquement dans le navigateur peuvent disparaître si ses données sont effacées. Télécharge régulièrement une sauvegarde .podfacile.</p></div></Modal>;
+  return <Modal title="Aide rapide" onClose={onClose}><div className="help-steps"><div><span>1</span><p><strong>Enregistre les voix.</strong><br />Dans chaque partie, ajoute tes voix puis les transitions ou pauses utiles.</p></div><div><span>2</span><p><strong>Place les musiques de fond.</strong><br />Ouvre les pistes de la partie. Ajoute la musique, choisis l’extrait puis déplace et découpe le son en écoutant le mixage avec les voix.</p></div><div><span>3</span><p><strong>Ajoute les ambiances et bruitages.</strong><br />Choisis une ambiance pour le décor, ou un bruitage court pour une action ou une transition. Place-les sur la trame en écoutant avec les voix.</p></div><div><span>4</span><p><strong>Écoute et télécharge.</strong><br />Vérifie la partie ou le podcast complet, puis télécharge le MP3 (ou le WAV) et une sauvegarde .podfacile.</p></div></div><div className="important-note"><strong>Important</strong><p>En classe, valide ton jingle ou ta partie et attends « Enregistré dans la classe » avant de quitter. Utilise le même lien et le code du projet pour reprendre ailleurs. Les projets enregistrés uniquement dans le navigateur peuvent disparaître si ses données sont effacées. Télécharge régulièrement une sauvegarde .podfacile.</p></div></Modal>;
 }
 
 function Modal({ title, onClose, wide = false, children }: { title: string; onClose: () => void; wide?: boolean; children: React.ReactNode }) {

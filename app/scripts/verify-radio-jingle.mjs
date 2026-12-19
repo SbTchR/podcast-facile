@@ -29,6 +29,8 @@ for (const part of RADIO_JINGLE_PARTS) assert.equal(getBlockDuration(block, asse
 const tiny = { ...block, jingle: { ...block.jingle, takes: { ...takes, title: { ...takes.title, sourceEnd: .4 } } } };
 const tinyPlan = getGuidedJinglePlan(tiny, assets);
 assert.ok(tinyPlan.starts['title-echo'] >= tinyPlan.starts.title + .15, 'An exceptionally short title never puts the reply before the title.');
+assert.equal(jinglePartScript({}, 'Mon podcast', 'intro'), 'Le podcast qui...');
+assert.equal(jinglePartScript({ scripts: { intro: 'Présentation existante' } }, 'Mon podcast', 'intro'), 'Présentation existante');
 assert.equal(lastJingleWords('« Voyage dans le monde et dans le temps ! »'), 'dans le temps');
 assert.equal(lastJingleWords('Destination Deutschland'), 'Destination Deutschland');
 assert.equal(lastJingleWords(''), '');
@@ -36,6 +38,12 @@ assert.equal(jinglePartScript({ scripts: { title: 'À la découverte du monde' }
 assert.equal(jinglePartScript({ scripts: { 'intro-echo': 'le monde' } }, '', 'intro-echo'), 'le monde', 'An edited reply is preserved.');
 assert.equal(jinglePartSpeaker({ introVoices: 'duo' }, 'intro'), 'Voix 1 + voix 2');
 assert.equal(jinglePartSpeaker({ hookVoice: 'voice-2' }, 'hook'), 'Voix 2');
+for (let count = 1; count <= 5; count++) {
+  const names = Array.from({length: count}, (_,i) => 'Élève ' + (i + 1));
+  assert.deepEqual(new Set(RADIO_JINGLE_PARTS.map(part => jinglePartSpeaker({}, part, names))), new Set(names));
+}
+assert.equal(jinglePartSpeaker({ speakers: { hook: 'voice-5' } }, 'hook', ['A','B','C','D','E']), 'E');
+assert.equal(jinglePartSpeaker({ speakers: { title: 'together' } }, 'title'), 'Tout le groupe');
 const envelope = composedJingleMusicEnvelope(plan, 1, .32);
 const levelAt = at => {
   for (let i = 1; i < envelope.length; i++) if (at <= envelope[i][0]) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { typescriptModuleUrl } from './audio-test-module.mjs';
-const { serializeProject, deserializeProject } = await import(await typescriptModuleUrl(new URL('../src/storage/projectFile.ts', import.meta.url)));
+const { serializeProject, deserializeProject, referencedSounds } = await import(await typescriptModuleUrl(new URL('../src/storage/projectFile.ts', import.meta.url)));
 const { saveFile } = await import(await typescriptModuleUrl(new URL('../src/storage/saveFile.ts', import.meta.url)));
 const { audioBufferToWav, getBlockDuration } = await import(await typescriptModuleUrl(new URL('../src/audio/engine.ts', import.meta.url)));
 const { keepVoiceTake, selectVoiceTake, voiceTakes, keepJingleTake, selectJingleTake, jingleTakes } = await import(await typescriptModuleUrl(new URL('../src/audio/recordingTakes.ts', import.meta.url)));
@@ -24,6 +24,15 @@ const project = {
 const file = await serializeProject(project);
 const restored = await deserializeProject(new File([file], 'project.podfacile'));
 assert.deepEqual(restored.blocks, project.blocks);
+assert.equal(restored.participants, undefined);
+assert.ok(referencedSounds(restored).has('disabled-take'));
+assert.ok(referencedSounds(restored).has('unused-retained'));
+assert.ok(referencedSounds(restored).has('previous-voice'));
+const group = { ...project, participants: ['A', 'B', 'C', 'D', 'E'], blocks: project.blocks.map(b =>
+  b.jingle ? { ...b, jingle: { ...b.jingle, speakers: { title: 'voice-4', hook: 'together' } } } : { ...b, speaker: 'voice-5' }) };
+const groupCopy = await deserializeProject(new File([await serializeProject(group)], 'equipe.podfacile'));
+assert.deepEqual(groupCopy.participants, group.participants);
+assert.deepEqual(groupCopy.blocks, group.blocks);
 assert.deepEqual(restored.sections, project.sections);
 assert.notEqual(restored.id, project.id);
 for (const [i, audio] of restored.assets.entries()) {

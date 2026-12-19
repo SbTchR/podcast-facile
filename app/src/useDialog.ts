@@ -12,8 +12,8 @@ export function useDialog(onClose: () => void) {
     const previous = previousFocus.current;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    const focusable = () => [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), summary, a[href], [tabindex="0"]')].filter((element) => element.getClientRects().length > 0);
-    (dialog.querySelector<HTMLElement>('[autofocus]') ?? focusable()[0] ?? dialog).focus();
+    const focusable = () => [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex="0"]')].filter((element) => element.getClientRects().length > 0);
+    (dialog.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ?? focusable()[0] ?? dialog).focus();
     const listener = (event: KeyboardEvent) => {
       const dialogs = document.querySelectorAll('[data-podcast-dialog]');
       if (dialogs[dialogs.length - 1] !== dialog) return;
