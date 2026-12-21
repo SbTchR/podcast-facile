@@ -97,17 +97,21 @@ Ouvrir la bibliothèque ne télécharge pas tous les sons. Les aperçus, limité
 
 La lecture utilise les événements et l’arrêt de chargement de [`HTMLMediaElement`](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/load). La connexion et les serveurs externes peuvent encore influer sur le délai. Les sources et licences sont accessibles depuis chaque son et dans la page de crédits de l’application.
 
-## Service de classe et essais locaux
+## Service de classe en ligne (Supabase)
 
-Utiliser Node.js 24 ou ultérieur avec `node:sqlite`. Depuis `app/`, `npm run dev` et `npm run preview` incluent le service de classe. Préparer le second avec `npm run build`. Deux profils de navigateur sur la même adresse locale permettent de tester les deux rôles. Une adresse en `127.0.0.1` reste propre à l’ordinateur qui lance le serveur.
+La version publique sur GitHub Pages utilise la fonction Edge `podcast-classe`. La variable GitHub Actions `VITE_CLASSROOM_API` contient son URL publique. Aucune clé privilégiée n’est intégrée au site.
 
-Les classes, liens de gestion, codes, messages, montages et fichiers audio sont stockés dans `.podcast-data/classes.sqlite` à la racine du dépôt. Le répertoire est exclu de Git. La variable `PODCAST_DATA` permet de choisir un autre répertoire persistant hors des fichiers web. Protéger et sauvegarder la base, par exemple après arrêt du service. Les données restent dans la base jusqu’à leur suppression par l’enseignant. Prévoir aussi une durée de conservation pour les sauvegardes. La classe accepte 100 projets, avec une limite de 50 Mio par son et de 250 Mio de sons par projet.
+L’instance Supabase de Radioscribe héberge les données de Podcast Facile dans le schéma privé `podcast_facile_private` et dans le bucket privé `podcast-facile-audio`. La fonction SQL `public.podcast_facile_rpc` est réservée au rôle serveur. Les sept tables ont RLS activée et aucune permission d’accès n’est accordée aux rôles anonymes ou authentifiés. Le code de classe et le code du projet permettent d’obtenir un jeton de projet. Le lien privé de l’enseignant reste nécessaire pour le tableau de classe. Les téléchargements de sons utilisent des liens signés valables deux minutes.
 
-Pour plusieurs appareils, prévoir une adresse HTTPS commune et un stockage persistant. GitHub Pages seul peut servir le site statique, mais le service de classe nécessite un serveur. Depuis `app/`, `npm run classe` lance uniquement l’API sur `127.0.0.1:8787` par défaut, configurable avec `HOST` et `PORT`. Acheminer `/api/classe/` vers cette API en préservant l’en-tête Host et en autorisant les envois audio. Si l’API est sur un autre domaine, définir `VITE_CLASSROOM_API` avec son origine sans barre finale avant la compilation et `PODCAST_ORIGIN` avec l’origine exacte du site côté serveur.
+La sauvegarde transmet uniquement les nouveaux sons. Elle prépare une liste de fichiers, réserve leur espace, les téléverse séparément et valide la révision du montage après vérification des tailles. La révision précédente est conservée si une sauvegarde échoue. Les fichiers devenus inutilisés sont supprimés par la fonction lors des opérations suivantes. L’application limite les envois à 50 Mio par son, 250 Mio par projet et 700 Mio pour les classes réunies afin de préserver l’offre gratuite partagée. Les quotas de trafic et de stockage de Supabase restent applicables.
 
-L’accès repose sur la possession des liens et des codes. Toute personne ayant le lien des élèves peut créer un projet. Avec le code du groupe, elle peut aussi lire et modifier ce projet. Les tentatives erronées sont limitées. Avant une ouverture publique, prévoir les restrictions d’accès, les quotas de stockage et les sauvegardes adaptés à l’établissement. Le mode individuel est utilisable sans le service de classe.
+Le service de classe est déployé depuis `supabase/functions/podcast-classe/`. Le fichier SQL dans `supabase/migrations/` décrit les objets créés. La migration initiale a été appliquée via l’éditeur SQL du tableau de bord. Pour un nouvel hébergement, appliquer la migration sur l’instance choisie, déployer la fonction avec vérification JWT désactivée (elle vérifie ses propres jetons et utilise une clé côté serveur), puis renseigner l’URL dans `VITE_CLASSROOM_API` avant le build.
 
-`npm run test:classe` vérifie le service sur des données temporaires, notamment la conservation après redémarrage, les conflits, les échanges et la séparation des projets.
+### Essais locaux
+
+Utiliser Node.js 24 ou ultérieur. Depuis `app/`, `npm run dev` et `npm run preview` utilisent le serveur SQLite local par défaut. La commande `npm run build` prépare le second. Ce service garde ses données dans `.podcast-data/classes.sqlite`, exclu de Git. Les deux services sont indépendants. Les fichiers `.podfacile` et les projets locaux peuvent être importés dans une classe en ligne depuis l’espace enseignant.
+
+Pour tester le service en ligne avec le même code sur localhost, compiler avec `VITE_CLASSROOM_API` égal à l’URL de la fonction. Aucun changement de données Radioscribe n’est nécessaire. `npm run test:classe` vérifie SQLite sur des données temporaires. `PODCAST_CLOUD_TEST_API=<url de la fonction> node app/scripts/verify-cloud-classroom.mjs` (depuis la racine) vérifie la création, les échanges, la reprise exacte de l’audio, la séparation des accès, le rejeu et les conflits de sauvegarde sur Supabase. Le test supprime seulement la classe fictive qu’il crée.
 
 ## Développement local
 

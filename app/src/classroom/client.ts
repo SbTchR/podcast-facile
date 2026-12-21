@@ -26,12 +26,57 @@ export function readLink(value: string) {
   return { room: normalizeRoom(parts.get('classe') ?? ''), token: parts.get('gestion') ?? '' };
 }
 
+const classroomApi = (import.meta.env.VITE_CLASSROOM_API || '').replace(/\/$/, '');
+const supabaseApi = classroomApi.includes('/functions/v1/podcast-classe') ? classroomApi : '';
+
+async function cloudCall<T>(operation: string, input: object, audio?: Blob): Promise<T> {
+  const body = audio ? new Blob([JSON.stringify(input), '\n', audio], { type: 'application/octet-stream' }) : JSON.stringify(input);
+  const response = await fetch(supabaseApi + '/' + operation, {
+    method: 'POST', credentials: 'omit',
+    headers: { 'Content-Type': audio ? 'application/octet-stream' : 'application/json' },
+    body, signal: AbortSignal.timeout(audio ? 180000 : 30000),
+  }).catch(() => { throw new Error('Classe inaccessible. Vérifie ta connexion.'); });
+  const result = await response.json().catch(() => { throw new Error('Le service de classe est temporairement indisponible.'); });
+  if (!response.ok) throw new Error(result.error || 'Impossible de terminer cette opération.');
+  return result;
+}
+
+type CloudSave = { saveId: string; sizes: number[]; room: string; revision: number; token?: string; id?: string };
+type CloudReceipt = { id: string; token: string; code: string; name: string; revision?: number; complete?: boolean; uploads?: { index: number }[] };
+async function cloudWrite(operation: string, input: CloudSave, audio: Blob[]): Promise<CloudReceipt> {
+  const prepared = await cloudCall<CloudReceipt>('prepare', { ...input, operation });
+  if (prepared.complete) return prepared;
+  const auth = { room: input.room, id: prepared.id, token: prepared.token, saveId: input.saveId };
+  const sounds = new Map<number, Blob>();
+  let next = 0;
+  input.sizes.forEach((size, index) => { if (size > 0) sounds.set(index, audio[next++]); });
+  // Transfer only the new audio, one file at a time. A retry reuses uploaded files.
+  for (const { index } of prepared.uploads ?? []) {
+    const file = sounds.get(index);
+    if (!file) throw new Error('Un fichier audio de cette sauvegarde est manquant.');
+    await cloudCall('upload', { ...auth, index }, file);
+  }
+  return await cloudCall<CloudReceipt>('commit', auth);
+}
+
+async function cloudRequest<T>(operation: string, input: object, audio: Blob[]): Promise<T> {
+  if (operation === 'save' || operation === 'create-project') return await cloudWrite(operation, input as CloudSave, audio) as T;
+  if (operation === 'audio') {
+    const { url } = await cloudCall<{url: string}>('audio', input);
+    const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(180000) });
+    if (!response.ok) throw new Error('Ce son est momentanément inaccessible. Rouvre le projet.');
+    return await response.blob() as T;
+  }
+  return cloudCall<T>(operation, input);
+}
+
 export async function request<T = void>(route: string, input: object, audio: Blob[] = []): Promise<T> {
-  const unavailable = !import.meta.env.VITE_CLASSROOM_API && location.hostname.endsWith('.github.io')
+  if (supabaseApi) return cloudRequest<T>(route, input, audio);
+  const unavailable = !classroomApi && location.hostname.endsWith('.github.io')
     ? 'Le service de classe n’est pas encore relié à cette version en ligne.'
     : 'Classe inaccessible. Vérifie ta connexion et le serveur de classe.';
   const body = new Blob([JSON.stringify(input), '\n', ...audio], { type: 'application/octet-stream' });
-  const response = await fetch((import.meta.env.VITE_CLASSROOM_API || '') + '/api/classe/' + route, {
+  const response = await fetch(classroomApi + '/api/classe/' + route, {
     method: 'POST', credentials: 'omit', body, signal: AbortSignal.timeout(audio.length ? 180000 : 30000),
   }).catch(() => { throw new Error(unavailable); });
   if (route === 'audio' && response.ok && response.headers.get('Content-Type') === 'application/octet-stream') return await response.blob() as T;

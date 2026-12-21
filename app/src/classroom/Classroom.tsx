@@ -86,10 +86,11 @@ export function Classroom({ panel, manager, room: initialRoom, project, create, 
     let active = true, timer = 0;
     async function poll() {
       try {
+        if (document.visibilityState === 'hidden') return;
         const result = await request<{projects: Summary[]; name: string}>('dashboard', manager!);
         if (active) { setItems(result.projects); setName(result.name); setRefreshError(''); }
       } catch (err) { if (active) setRefreshError(errorText(err)); }
-      if (active) timer = window.setTimeout(poll, 8000);
+      finally { if (active) timer = window.setTimeout(poll, 15000); }
     }
     void poll();
     return () => { active = false; window.clearTimeout(timer); };

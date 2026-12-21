@@ -18,6 +18,7 @@ export function useMessages(session?: Shared, open = false) {
     let active = true, timer = 0;
     async function poll() {
       try {
+        if (document.visibilityState === 'hidden') return;
         const update = await request<Updates>('updates', { ...auth, after: after.current });
         if (!active) return;
         const through = update.messages.at(-1)?.id ?? after.current;
@@ -31,7 +32,7 @@ export function useMessages(session?: Shared, open = false) {
           setError('');
         }
       } catch (err) { if (active) setError(errorText(err)); }
-      if (active) timer = window.setTimeout(poll, open ? 3000 : 8000);
+      finally { if (active) timer = window.setTimeout(poll, open ? 5000 : 15000); }
     }
     void poll();
     return () => { active = false; clearTimeout(timer); };
